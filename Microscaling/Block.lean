@@ -1,24 +1,14 @@
 import Microscaling.FP4
+import Microscaling.Common
 
 /-! Finite-input profile of OCP MX 1.1 §6.3. Inputs are signed ticks.
 An all-zero vector gets scale 1. Excess scale exponents saturate at 127. -/
 namespace MX.FP4
-set_option exponentiation.threshold 512
-
-def peak (xs : Block Int) : Nat :=
-  (List.ofFn fun i => (xs i).natAbs).foldr max 0
-
-theorem le_peak (xs : Block Int) (i : Lane) : (xs i).natAbs ≤ peak xs := by
-  have aux : ∀ l : List Nat, (xs i).natAbs ∈ l → (xs i).natAbs ≤ l.foldr max 0 := by
-    intro l
-    induction l with
-    | nil => simp
-    | cons a l ih =>
-      simp only [List.mem_cons, List.foldr_cons]
-      rintro (h | h)
-      · exact h ▸ Nat.le_max_left _ _
-      · exact Nat.le_trans (ih h) (Nat.le_max_right _ _)
-  exact aux _ (List.mem_ofFn.mpr ⟨i, rfl⟩)
+-- Preserve the original qualified names of the shared definitions.
+export MX (Source peak le_peak fits32)
+namespace Source
+export MX.Source (finite nan inf special)
+end Source
 
 /-- The biased scale exponent is floor(log₂ peakTicks) − 149 − 2 + adj + 127.
 Natural subtraction implements the lower clamp. -/
@@ -44,16 +34,6 @@ theorem reconstruct_correct (adj : Bool) (xs : Block Int) (i : Lane) :
     decode {} (encode adj xs) i =
       if (encode adj xs).lanes i = 8 then .negZero else .finite (reconstruct adj xs i) :=
   decode_value .full (choose adj (peak xs)) (fun j => round (choose adj (peak xs)) (xs j)) i
-
-/-- Sufficient for either adjustment to fit the upper scale limit. -/
-theorem fits32 (p : Nat) (hp : p ≤ max32) : p.log2 ≤ 276 := by
-  by_cases hz : p = 0
-  · subst p; decide
-  have hmax : max32 < 2^277 := by decide
-  have hn : ¬277 ≤ p.log2 := by
-    rw [Nat.le_log2 hz]
-    omega
-  omega
 
 /-- With adjustment, the peak is below 4S, avoiding saturation. With no
 adjustment it is below 8S and may be above the largest E2M1 value 6S. -/
@@ -94,17 +74,6 @@ def best (xs : Block Int) : Bool := decide (loss true xs < loss false xs)
 theorem best_minimizes (xs : Block Int) (adj : Bool) : loss (best xs) xs ≤ loss adj xs := by
   unfold best
   by_cases h : loss true xs < loss false xs <;> cases adj <;> simp [h] <;> omega
-
-/-- Conversion input, with numeric zeros canonicalized to +0. -/
-inductive Source where
-  | finite (ticks : Int)
-  | nan
-  | inf (negative : Bool)
-  deriving DecidableEq, Repr
-
-def Source.special : Source → Bool
-  | .finite _ => false
-  | _ => true
 
 /-- §6.3 allows the implementation to choose all element bits under a NaN scale. -/
 def convert (adj : Bool) (payload : Block Nibble) (xs : Block Source) : Encoded .e2m1 :=

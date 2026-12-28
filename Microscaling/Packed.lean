@@ -40,24 +40,14 @@ theorem unpack_compress (a : Bool) (x : Block Int) (i : Lane) :
     value (compress a x).scale ((compress a x).get i) = reconstruct a x i := by
   exact congrArg (value (choose a (peak x))) (get_pack _ (encode a x).lanes i)
 
-/-- An order must visit each lane exactly once. -/
-structure Order where
-  lanes : List Lane
-  valid : lanes.Perm (List.finRange 32)
-
-def forward : Order := ⟨List.finRange 32, .refl _⟩
-def backward : Order := ⟨(List.finRange 32).reverse, List.reverse_perm _⟩
+export MX (Order forward backward)
+namespace Order
+export MX.Order (mk lanes valid)
+end Order
 
 def kernel (order : Order) (add : Int → Int → Int) (x y : Packed) : Int :=
   let products := order.lanes.map fun i => coeff (x.get i) * coeff (y.get i)
   (products.foldr add 0) * (step x.scale * step y.scale)
-
-private theorem perm_sum {l l' : List Int} (h : l.Perm l') : l.sum = l'.sum := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih => simp [ih]
-  | swap => simp only [List.sum_cons]; omega
-  | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
 
 private theorem factor (x y : Packed) (l : List Lane) :
     (l.map fun i => coeff (x.get i) * coeff (y.get i)).sum * (step x.scale * step y.scale) =

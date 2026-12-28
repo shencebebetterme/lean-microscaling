@@ -91,8 +91,12 @@ private theorem grid_strict {r i j : Nat} (hr : 0 < r) (h : i < j) :
       _ ≤ (r + j % r) * 2 ^ (j / r - 1) :=
         Nat.mul_le_mul (by omega) (Nat.pow_le_pow_right (by decide) (by omega))
 
-def units (k : Kind) (i : Nat) : Nat :=
-  grid (2 ^ k.mantissa) i * 2 ^ (17 - k.bias - k.mantissa)
+/-- Magnitude measured in multiples of the minimum subnormal. -/
+def Kind.magnitude (k : Kind) (i : Nat) := grid (2 ^ k.mantissa) i
+
+def Kind.quantum (k : Kind) := 2 ^ (17 - k.bias - k.mantissa)
+
+def units (k : Kind) (i : Nat) := k.magnitude i * k.quantum
 
 /-- Multiplier converting an element integer to scaled 2⁻¹⁴⁹ ticks. -/
 def factor (s : Scale) : Nat := 2 ^ (s.val + 6)

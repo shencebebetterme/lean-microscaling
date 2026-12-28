@@ -6,3 +6,4 @@ lake --wfail build
 lake env lean -DwarningAsError=true tests/Axioms.lean
 lake env leanchecker Microscaling Main
 python3 tests/reference.py
+python3 tests/floating.py

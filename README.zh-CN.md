@@ -1,54 +1,99 @@
 # lean-microscaling
 
-[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [Lean 证明](Microscaling/) · [验证脚本](scripts/check.sh)
+[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [Lean 证明](Microscaling/FP/) · [验证脚本](scripts/check.sh)
 
-**让整块重构误差最小的尺度，也能让点积误差最小吗？** 取一个 MXFP4 块，首项为 7.5，其余 31 项都是 0.5。让它与第一个标准基向量做点积，精确结果为 7.5。
+用 Lean 4 验证 **MXFP4、两种 MXFP6 和两种 MXFP8** 的量化过程，覆盖 Float32 原始位模式、块编码、打包点积和混合格式矩阵乘法。五种格式均由 32 个元素共享一个 UE8M0 尺度。Lean 库没有外部依赖。
 
-| 指数调整量 | 共享尺度 S | 重构结果 | 总平方误差 | 点积 | 点积绝对误差 |
-|---:|---:|---|---:|---:|---:|
-| 0 | 1 | 首项 6，其余 0.5 | **2.25** | 6 | 1.5 |
-| 1 | 2 | 首项 8，其余 0 | 8 | 8 | **0.5** |
+## 64 位整数点积会算错符号吗？
 
-尺度 1 保住了全部小值，但把首项截到 6。尺度 2 让首项更接近原值，同时使 0.5 落在 0 与 1 的正中间，按平局取偶规则舍入到 0。点积只读取首项，因此选择尺度 2 更准确。
+本项目的定点内核把每个元素表示成该格式最小正非规格化数的整数倍。取两个 E5M2 块，每块都填入 32 个 **57,344**。选择尺度 1 就能精确表示全部输入。只改变乘加位宽，即可观察到符号翻转。
 
-[Lean 通过实际的打包点积函数证明了这个例子](Microscaling/Examples.lean)。把 0.5 的个数改成 *n*，剩余位置补零，两种策略的总平方误差分别为 9/4 和 (1 + *n*)/4。Lean 检查了 *n* 从 0 到 31 的所有情况。仅当 *n* < 8 时，按最小总平方误差选择的策略会调高指数。误差相等时保留默认尺度。
+| 计算方法 | 恢复尺度后的点积 |
+|---|---:|
+| 数学精确值 | 105,226,698,752 |
+| 有符号 70 位乘加 | 105,226,698,752 |
+| 有符号 64 位乘加，溢出回绕 | −2,147,483,648 |
 
-## 本地运行
+Lean [验证了这个反例](Microscaling/FP/Examples.lean)，也[证明了全部 25 种格式组合所需的最小有符号位宽](Microscaling/FP/Accumulator.lean)，任意累加顺序都适用。位宽结论限定于这种整数表示和单个 32 项点积。采用其他数值表示或中间精度的硬件可能有不同要求。
 
-安装 [Elan](https://github.com/leanprover/elan)，使用仓库锁定的 Lean 4.35.0。Lean 库没有外部依赖，交叉检查只使用 Python 标准库。
+### 本地运行
+
+安装 [Elan](https://github.com/leanprover/elan)，使用仓库锁定的 Lean 4.35.0。
 
 ```sh
 lake build
-.lake/build/bin/mx demo
-.lake/build/bin/mx analyze 1 15 1 1 1
-.lake/build/bin/mx table e2m1 127
-.lake/build/bin/mx table int8 127 symmetric
+.lake/build/bin/mx demo e5m2
+.lake/build/bin/mx widths
+.lake/build/bin/mx analyze e2m3 1 15 1 1 1
+.lake/build/bin/mx encode32 e3m2 3f800000 80000000 00000001 80000001
+.lake/build/bin/mx round e4m3 127 nonsat 0 464 465
+.lake/build/bin/mx round e5m2 127 nonsat 0 61439 61440 -61440
+```
+
+最后两条命令分别得到 `[126,127]» 和 `[123,124,252]»。E4M3 在 464 处恰好平局，向下舍入到 448。E5M2 在 61,440 处也恰好平局，却向上舍入并溢出。[标量转换证明](Microscaling/FP/Overflow.lean)说明，这两种判定都等价于先在指数上限不受约束的数值表上按目标精度舍入，再应用 SAT 或 NONSAT 规则。
+
+## 证明了哪些结论？
+
+设块内最大绝对值为 M，指数调整量 a 取 0 或 1。非零块的尺度指数为 floor(log₂ M) − maxExp + a，限制在 [−127, 127]。全零块取 S = 1。下表给出输入在 Float32 有限范围内时的**逐元素绝对误差界**。两列的 S 分别指各自选择的尺度。调整量 1 可以避免饱和截断。
+
+| 格式 | 命令行名称 | maxExp | 最大有限幅值 | a = 0 | a = 1 | 元素载荷字节数 | 同格式乘加位宽 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MXFP4 E2M1 | `e2m1» | 2 | 6 | < 2S | ≤ S/2 | 16 | 14 |
+| MXFP6 E2M3 | `e2m3» | 2 | 7.5 | < S/2 | ≤ S/8 | 24 | 18 |
+| MXFP6 E3M2 | `e3m2» | 4 | 28 | < 4S | ≤ S | 24 | 24 |
+| MXFP8 E4M3 | `e4m3» | 8 | 448 | < 64S | ≤ 8S | 32 | 42 |
+| MXFP8 E5M2 | `e5m2» | 15 | 57,344 | < 8,192S | ≤ 2,048S | 32 | 70 |
+
+**已知峰值时，最坏误差到底有多大？** 令 q 为 M 按最近值、平局取偶规则舍入后的幅值索引，w(q) 为相应的缩放后数值。比较 |M − w(q)| 和 q 前一个间隔的一半，取较大者，q 为零时前一间隔按零计算。[`worst_le_iff»](Microscaling/FP/Sharp.lean) 证明这就是对称整数刻度区间上的最小统一上界。[`budget_attained»](Microscaling/FP/Block.lean) 进一步构造了峰值恰好为 M 且达到该界的块。命令行显式指定格式时采用这个更紧的界。
+
+| 证明模块 | 关键结果 |
+|---|---|
+| [字段解码](Microscaling/Format.lean) · [有限编码](Microscaling/FP/Format.lean) | `element_code» 证明幅值表与独立的逐字段解码器一致。`reserved_iff» 证明整数运算仅排除 FP8 的无穷和 NaN 编码。 |
+| [二分查找](Microscaling/FP/Search.lean) · [舍入](Microscaling/FP/Rounding.lean) | 证明最近偶数幅值解唯一。`rne» 比较全部带符号的有限候选编码，`roundtrip» 验证回读，`round_clamp» 验证舍入后饱和的语义。 |
+| [局部误差](Microscaling/FP/Error.lean) · [块量化](Microscaling/FP/Block.lean) | 证明相邻区间内的半间距界、饱和误差精确值、共享指数范围和块误差界。`best_optimal» 对**两种候选尺度下全部有限编码组合**最小化总平方误差，平局时取 a = 0。 |
+| [Float32 原始位模式](Microscaling/FP/Binary32.lean) | 保留负零，验证有限值范围和特殊块语义。`serialized_dot_error» 将原始输入、序列化字节、校验、解包和定宽点积连成一个误差定理。 |
+| [存储布局](Microscaling/FP/Layout.lean) · [点积内核](Microscaling/FP/Packed.lean) | 自选紧密布局，较早的元素放在低位，每四个 FP6 编码占三个字节。任意位模式都能双向回读。有限值内核逐项校验，在累加后统一缩放。 |
+| [矩阵](Microscaling/FP/Matrix.lean) · [定宽乘加](Microscaling/FP/Accumulator.lean) | `exact_iff» 给出乘加位宽的充要条件。`packedMatmul_error» 给出 (m × 32k) 与 (32k × n) 矩阵乘积的逐项误差界，左右格式和分块策略可独立选择。 |
+| [FP4 兼容性](Microscaling/FP/Compatibility.lean) | 对任意输入，通用算法与旧版七个分界点算法得到相同的编码、重构值、总平方误差和调整量。 |
+
+点积误差界对各位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和，其中 eₓ、eᵧ 是两块各自的逐元素误差界。矩阵定理再对各块求和。点积和矩阵界是保守上界。最终尺度乘法及块间求和使用精确整数，未计入转回 Float32 的舍入误差。证明覆盖 Lean 函数，尚未验证编译后的机器码或特定厂商硬件。
+
+## 命令速查
+
+一个 tick 等于 2⁻¹⁴⁹。点积和平方误差的单位为 2⁻²⁹⁸。JSON 中的大整数以十进制字符串表示。`SHIFT» 表示把输入整数除以 2^SHIFT，取值 0 到 149。数值块命令允许的幅度上限为 Float32 最大有限值。Float32 原始字用八位十六进制表示，可加 `0x» 前缀。字节参数使用十进制。
+
+| `mx» 后的命令 | 作用 |
+|---|---|
+| `analyze [FORMAT] SHIFT N...» | 对 1 至 32 个数右侧补零，比较两个调整量，返回打包字节、重构值、平方误差、误差界和最优调整量。 |
+| `encode32 FORMAT WORD...» | 按最小平方误差编码 1 至 32 个 Float32 位模式，右侧补零，返回调整量、尺度字节、元素编码和打包字节。 |
+| `round FORMAT BYTE MODE SHIFT N...» | 固定尺度的标量转换。全部浮点格式支持 `sat»，FP8 另支持 `nonsat»。用 `f32» 替代 SHIFT 即可输入原始字。FP8 数值模式还支持 `nan»、`inf» 和 `-inf»。 |
+| `dot [LEFT [RIGHT]] SHIFT X... Y...» | 左右各 32 项，共用 SHIFT。只写一种格式时两边均采用该格式。输出精确点积、打包后的定宽点积及误差界。 |
+| `packed-dot LEFT RIGHT SX SY BX... BY...» | 分别给出尺度和上表规定长度的字节序列。拒绝尺度 255 和非有限元素。返回系数和、位宽和点积。 |
+| `table FORMAT BYTE [symmetric]» | 按指定尺度字节生成 CSV 解码表。另支持仅有解码器的 `int8»，其隐式尺度为 2⁻⁶，`symmetric» 可排除编码 128。 |
+| `batch» | 逐行接收上述前五种 JSON 命令，参数用空格分隔。非法行输出 `null»，最后返回退出码 2。单条命令参数非法时也返回 2。 |
+| `demo»、`demo e5m2»、`widths» | 运行 FP4 或 FP8 反例，或输出完整的乘加位宽表。 |
+
+省略 `analyze» 或 `dot» 的格式名时保留原 FP4 输出和仅依赖尺度的误差界。整数输入中的零统一为正零。`f32» 和 `encode32» 保留负零符号位。
+
+**特殊值规则。** 块中有任意 NaN 或正负无穷时，尺度为 255，所有位置都解码为 NaN，`encode32» 此时选择全零载荷。FP8 标量转换遵循规范表 3。FP4 和 FP6 的标量原始字转换对无穷使用饱和，对 NaN 选择正零。缩放乘积超过 Float32 范围时，解码器默认保留数学精确值，也可传入其他溢出处理函数。
+
+## 最小重构误差与点积精度
+
+在 [FP4 例子](Microscaling/Examples.lean)中，首项取 7.5，随后放 n 个 0.5，剩余位置补零。与第一个标准基向量做点积，精确结果为 7.5。尺度 1 给出点积 6，整块总平方误差 9/4。尺度 2 给出点积 8，整块总平方误差 (1 + n)/4。仅当 n < 8 时，选择器会把尺度加倍。n = 31 时，总平方误差更小的策略反而使点积误差更大。另一个例子证明每次做饱和 int8 加法时，反转顺序可使点积从 16 变为 15.75。
+
+## 验证
+
+```sh
 ./scripts/check.sh
 ```
 
-- `analyze SHIFT N...` 读取 1 至 32 个整数，每个数除以 2^SHIFT，右侧补零。上面的例子表示 7.5 和三个 0.5。JSON 给出两种尺度、打包字节、重构值、误差界和总平方误差最小的调整量。
-- `dot SHIFT X... Y...` 读取两组各 32 个整数，共用一个 SHIFT。每块单独选择尺度，返回原始点积、打包量化点积及其误差界。
-- `table FORMAT BYTE [symmetric]` 输出给定 UE8M0 字节（0 到 255）下全部元素编码的 CSV 解码表。FORMAT 可取 `e5m2`、`e4m3`、`e3m2`、`e2m3`、`e2m1` 或 `int8`。只有 INT8 支持 `symmetric`，此时编码 128 标记为未使用。
+离线检查将构建警告视为错误，审查库声明的公理依赖，并通过 `leanchecker» 复核。独立的[字段](tests/reference.py)、[数值表](tests/floating.py)和 [Float32](tests/binary32.py) 检查只需 Python 标准库。数值表检查在 255 个有限尺度上运行 **1,174,785 个标量样例**，覆盖每个相邻中点及其两侧各一个 tick，并验证 1,287 个达到精确误差界的例子。
 
-一个 tick 等于 2⁻¹⁴⁹，足以精确表示任意有限的 Float32 值，也能表示一些 Float32 无法精确表示的数。SHIFT 取 0 到 149，输入幅值不得超过 Float32 最大有限值。JSON 中的 tick 计数用十进制字符串保存，点积和平方误差需乘以 2⁻²⁹⁸ 还原。非法参数返回退出码 2。
+CI 还使用[固定版本](requirements-interop.txt)运行[可选的 NumPy 对照](tests/ml_dtypes_check.py)。本地可以在 Python 3.13 虚拟环境中运行。
 
-## 证明范围
+```sh
+python -m pip install --only-binary=:all: -r requirements-interop.txt
+python tests/ml_dtypes_check.py
+```
 
-| 模块 | 结果 |
-|---|---|
-| [Format](Microscaling/Format.lean) | 对照规范 §§5.1–5.4 实现六种元素解码器、32 元素块和 UE8M0。证明指数范围、有限值缩放和尺度字节 255 的整块 NaN 语义。 |
-| [FP4](Microscaling/FP4.lean) | 证明 E2M1 查表值与字段解码一致。`rne` 将舍入结果与全部 16 种编码比较，证明最近值和不同幅值平局时取偶。`roundtrip` 证明数值回读后重新编码可恢复原码，负零归一化为正零。 |
-| [Block](Microscaling/Block.lean) | 对照 §6.3 证明共享指数公式、范围和逐元素误差界。比较两个调整量的总平方误差。证明任一 NaN 或无穷输入使整块解码为 NaN。 |
-| [Matrix](Microscaling/Matrix.lean) | 从 §§6.1–6.2 的点积推广到 (m × 32k) 与 (32k × n) 矩阵乘法的逐项误差界。左矩阵按行、右矩阵按列分块，各块可独立选择策略。 |
-| [Packed](Microscaling/Packed.lean) | 自选布局把偶数位置存入低四位。`get_pack` 证明打包后读回原码。`kernel_correct` 证明以任意排列精确累加整数系数乘积、最后统一缩放，结果都等于重构向量的点积。 |
-| [Examples](Microscaling/Examples.lean) | 除了尺度选择的反例，还证明逐次使用饱和 int8 加法时，改变累加顺序可分别得到 16 和 15.75。 |
-
-设非零块的最大绝对值为 M，尺度指数取 floor(log₂ M) − 2 + 调整量，限制在 [−127, 127]。全零块取 S = 1。输入在 Float32 有限范围内时，调整量 0 给出 M < 8S，绝对误差至多 2S。调整量 1 给出 M < 4S，绝对误差至多 S/2。两处 S 分别指各策略所选的尺度。
-
-若两个操作数的逐元素误差界为 eₓ、eᵧ，则对每个位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和即可得到点积误差界。矩阵定理再对各块求和。这里假设乘积和累加精确，未计入最终转回 Float32 的舍入误差。
-
-## 实现选择与验证边界
-
-解码器保留负零和 FP8 特殊值。缩放结果超出 Float32 范围时，默认保留数学精确值，也可以传入其他处理函数。MXINT8 含隐式尺度 2⁻⁶。首版的量化编码器、误差证明和打包点积针对 MXFP4，其他格式目前覆盖解码。Lean 证明针对源码中的函数，尚未验证编译后的机器码或特定厂商硬件。
-
-`./scripts/check.sh` 将构建警告视为错误，检查库声明所依赖的公理，使用 `leanchecker` 复核并执行 [Python 交叉检查](tests/reference.py)。独立实现用有理数遍历候选值，检查七种尺度字节下的全部编码、两种 INT8 策略、舍入中点及其相邻输入、极值、打包字节、点积和非法参数。
+尺度为 1 的 328,198 次转换中，所有非 NaN 输出均与 `ml_dtypes» 逐位一致。E4M3 有 15,384 次、E5M2 有 127 次双方均为 NaN 但位模式不同。测试单列这些差异。对照采用 FP8 NONSAT 及 FP4/6 SAT，排除了规范允许由实现自行处理的 FP4/6 标量 NaN 输入。

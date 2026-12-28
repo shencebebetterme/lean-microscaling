@@ -1,0 +1,6 @@
+name = "lean-microscaling"
+version = "0.1.0"
+defaultTargets = ["Microscaling"]
+
+[[lean_lib]]
+name = "Microscaling"

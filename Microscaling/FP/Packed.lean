@@ -1,5 +1,6 @@
 import Microscaling.FP.Layout
 import Microscaling.FP.Matrix
+import Microscaling.MAC
 
 /-! A finite packed block and an exact mixed-format dot kernel. Only the
 32 coefficients are multiplied in the reduction. The two scales and
@@ -87,20 +88,12 @@ theorem accumulate_exact (order : Order) (x y : Block Int) :
 def kernel (order : Order) (add : Int → Int → Int) (x : Packed a) (y : Packed b) : Int :=
   accumulate order add x.ints y.ints * (step a x.scale * step b y.scale)
 
-private theorem factor_dot (x : Packed a) (y : Packed b) (l : List Lane) :
-    (l.map fun i => x.ints i * y.ints i).sum * (step a x.scale * step b y.scale) =
-    (l.map fun i => x.values i * y.values i).sum := by
-  induction l with
-  | nil => simp
-  | cons i l ih =>
-    simp only [List.map_cons, List.sum_cons, Int.add_mul, ih]
-    simp only [Packed.ints, Packed.values, value_integer]
-    grind
-
 theorem kernel_values (order : Order) (x : Packed a) (y : Packed b) :
     kernel order (· + ·) x y = dot x.values y.values := by
   rw [kernel, accumulate_exact]
-  exact factor_dot x y _
+  rw [MAC.rescale]
+  unfold Packed.values
+  simp only [Packed.ints, value_integer]
 
 theorem kernel_correct (order : Order) (a b : Kind) (u v : Bool) (x y : Block Int) :
     kernel order (· + ·) (compress a u x) (compress b v y) =

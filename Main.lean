@@ -6,13 +6,14 @@ open Lean (Json toJson)
 
 private def usage : String :=
   "mx demo [e5m2]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
-  "mx round FORMAT SCALE_BYTE {sat|nonsat} SHIFT N...\n" ++
+  "mx round FORMAT SCALE_BYTE {sat|nonsat} {SHIFT|f32} N...\nmx encode32 FORMAT WORD...\n" ++
   "mx analyze [FORMAT] SHIFT N...\nmx dot [LEFT [RIGHT]] SHIFT X1 ... X32 Y1 ... Y32\n" ++
   "mx packed-dot LEFT RIGHT SCALE_X SCALE_Y X_BYTES... Y_BYTES...\n" ++
   "Formats: e2m1, e2m3, e3m2, e4m3, e5m2 (table also accepts int8).\n" ++
   "N, X, Y are integer numerators over 2^SHIFT, SHIFT = 0..149. Analyze zero-pads 1..32 inputs.\n" ++
   "FP8 round also accepts nan, inf, -inf. Only FP8 supports nonsat. Bytes are decimal.\n" ++
-  "Batch accepts round, analyze, dot and packed-dot, one command per input line."
+  "Use eight hex digits per binary32 word with f32 or encode32.\n" ++
+  "Batch accepts round, encode32, analyze, dot and packed-dot, one command per input line."
 
 private def kind? : String → Option FP.Kind
   | "e2m1" => some .e2m1
@@ -65,6 +66,27 @@ private def source? (unit : Int) : String → Option Source
   | "inf" | "+inf" => some (.inf false)
   | "-inf" => some (.inf true)
   | arg => arg.toInt?.map fun n => .finite (n * unit)
+
+private def word? (arg : String) : Option FP.Binary32.Word := do
+  let digits := (arg.toLower.dropPrefix "0x").toString.toList
+  guard (digits.length == 8 && digits.all Char.isHexDigit)
+  let bits := digits.foldl (fun n c =>
+    n * 16 + if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10) 0
+  if h : bits < 2^32 then some ⟨bits, h⟩ else none
+
+private def encode32 (k : FP.Kind) (args : List String) : Option Json := do
+  guard (1 ≤ args.length && args.length ≤ 32)
+  let bits ← args.mapM word?
+  let ws : Block FP.Binary32.Word := fun i => bits[i.val]?.getD 0
+  let special := bits.any FP.Binary32.special
+  let adj := if special then false else FP.best k (FP.Binary32.inputs ws)
+  let enc := FP.Binary32.encode k adj ws
+  let packed := FP.packBits k enc.lanes
+  return Json.mkObj [
+    ("adjustment", if special then Json.null else toJson adj.toNat),
+    ("scale_byte", toJson enc.scale.val),
+    ("codes", toJson (List.ofFn fun i => (enc.lanes i).val)),
+    ("packed", toJson (List.ofFn fun i => (packed i).val))]
 
 private def roundCodes (k : FP.Kind) (s : Scale) (mode : FP.Mode) (shift : Nat)
     (args : List String) : Option Json := do
@@ -168,9 +190,13 @@ private def jsonCommand? (args : List String) : Option Json := do
   | "round" :: fmt :: scale :: mode :: shift :: nums =>
     let k ← kind? fmt
     let s ← (byte? scale).bind readScale
-    let d ← shift.toNat?
-    guard (mode == "sat" || mode == "nonsat")
-    roundCodes k s (if mode == "sat" then .sat else .nonsat) d nums
+    guard (!nums.isEmpty && (mode == "sat" || (mode == "nonsat" && k.format.width == 8)))
+    let m : FP.Mode := if mode == "sat" then .sat else .nonsat
+    if shift == "f32" then
+      let ws ← nums.mapM word?
+      return toJson (ws.map fun w => (FP.Binary32.scalar k m s w).val)
+    roundCodes k s m (← shift.toNat?) nums
+  | "encode32" :: fmt :: words => encode32 (← kind? fmt) words
   | "analyze" :: rest =>
     let (k, tail) := takeKind rest
     let shift :: nums := tail | none

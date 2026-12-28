@@ -81,12 +81,8 @@ private theorem large_lane (xs : Block Int) (hp : peak xs ≠ 0)
     rw [step_pow, show 64 = 2^6 by decide, ← Nat.pow_add, ← Nat.le_log2 hp]
     simp [choose, hp] at hs ⊢
     omega
-  apply Classical.byContradiction
-  intro hn
-  have hi (i : Lane) : ¬ 64 * step (choose false (peak xs)) ≤ (xs i).natAbs :=
-    fun he => hn ⟨i, he⟩
-  have := peak_le xs (64 * step (choose false (peak xs)) - 1) (fun i => by have := hi i; omega)
-  omega
+  obtain ⟨i, hi⟩ := peak_attained xs
+  exact ⟨i, Nat.le_trans h (Nat.le_of_eq hi.symm)⟩
 
 private theorem any_lane (r : IntRange) (s : Scale) (x y : Int)
     (hy : y.natAbs ≤ 32 * step s) : error r s x ^ 2 ≤ (x-y).natAbs ^ 2 + step s ^ 2 := by

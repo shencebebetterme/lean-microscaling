@@ -83,6 +83,27 @@ def check_words(send):
     print(f"Checked {scalars:,} scalar words and {blocks} binary32 blocks.")
 
 
+def check_int8_fields(send):
+    """Probe direct binary32 field extraction and the right-shift boundaries."""
+    fractions = (0, 1, 0x3fffff, 0x400000, 0x400001, 0x7effff, 0x7f0000, 0x7fffff)
+    scalars = blocks = 0
+    for k in INT8:
+        for s in range(255):
+            exponents = {0, 1, 254, 255, *(s+17-gap for gap in (0, 1, 15, 16, 17, 18, 23, 24, 25))}
+            words = [(sign << 31) | (e << 23) | f for e in sorted(exponents) if 0 <= e <= 255
+                     for f in fractions for sign in (0, 1)]
+            got = send("round", k, s, "sat", "f32", *(f"{w:08x}" for w in words))
+            assert got == [sat_code(k, s, w) for w in words], (k, s)
+            scalars += len(words)
+            # Just below the next binade, adjustment can avoid positive saturation.
+            check_block(send, k, [(s << 23) | 0x7fffff, 0x80000000])
+            blocks += 1
+        for f in fractions:
+            check_block(send, k, [f, f | 0x80000000])
+            blocks += 1
+    print(f"Checked {scalars:,} direct INT8 field conversions and {blocks} exponent-edge blocks.")
+
+
 def check_cli():
     assert json.loads(run("round", "e5m2", 127, "nonsat", "f32", "80000000", "7f800000")) == [128, 124]
     for arg in ["", "7f8", "000000000", "7fc0000g", "-0000001", "0x7f80000", "fffffffff"]:
@@ -98,4 +119,5 @@ def check_cli():
 if __name__ == "__main__":
     with batch() as command:
         check_words(command)
+        check_int8_fields(command)
     check_cli()

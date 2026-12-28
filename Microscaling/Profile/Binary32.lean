@@ -1,5 +1,5 @@
 import Microscaling.Profile.Matrix
-import Microscaling.INT8.Binary32
+import Microscaling.INT8.FieldBlock
 
 /-! From raw binary32 words through both byte layouts and the validated
 fixed-width kernel to a dot or matrix entry, for every profile pair. -/
@@ -9,7 +9,7 @@ open MX.FP.Binary32 (Word inputs special)
 
 def encode32 : (a : Profile) → Bool → Block Word → Encoded a.format
   | .fp k => FP.Binary32.encode k
-  | .int8 r => INT8.Binary32.encode r
+  | .int8 r => INT8.Binary32.encodeBits r
 
 def packBits : (a : Profile) → Block (Code a.format) → a.Bytes
   | .fp k => FP.packBits k
@@ -28,13 +28,17 @@ theorem parse_encoded (a : Profile) (adj : Bool) (ws : Block Word)
     (hf : ∀ i, special (ws i) = false) : a.checked adj ws = some (a.packed32 adj ws) := by
   cases a with
   | fp k => exact FP.Binary32.parse_encoded k adj ws hf
-  | int8 r => exact INT8.Binary32.parse_encoded r adj ws hf
+  | int8 r =>
+    simp only [checked, encode32, INT8.Binary32.encodeBits_eq]
+    exact INT8.Binary32.parse_encoded r adj ws hf
 
 theorem parse_special (a : Profile) (adj : Bool) (ws : Block Word) (i : Lane) (hi : special (ws i)) :
     a.checked adj ws = none := by
   cases a with
   | fp k => exact FP.Binary32.parse_special k adj ws i hi
-  | int8 r => exact INT8.Binary32.parse_special r adj ws i hi
+  | int8 r =>
+    simp only [checked, encode32, INT8.Binary32.encodeBits_eq]
+    exact INT8.Binary32.parse_special r adj ws i hi
 
 theorem checked_iff (a : Profile) (adj : Bool) (ws : Block Word) :
     (a.checked adj ws).isSome ↔ ∀ i, special (ws i) = false := by

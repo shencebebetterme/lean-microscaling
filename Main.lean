@@ -230,7 +230,7 @@ private def jsonCommand? (args : List String) : Option Json := do
       let ws ← nums.mapM word?
       return toJson (ws.map fun w => match k with
         | .fp kind => (FP.Binary32.scalar kind m s w).val
-        | .int8 r => (INT8.Binary32.scalar r s w).val)
+        | .int8 r => (INT8.Binary32.scalarBits r s w).val)
     roundCodes k s m (← shift.toNat?) nums
   | "encode32" :: fmt :: words => encode32 (← profile? fmt) words
   | "optimize" :: fmt :: shift :: nums =>

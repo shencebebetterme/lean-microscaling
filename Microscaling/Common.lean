@@ -42,6 +42,15 @@ theorem peak_le (xs : Block Int) (p : Nat) (h : ∀ i, (xs i).natAbs ≤ p) : pe
   obtain ⟨i, rfl⟩ := List.mem_ofFn.mp hx
   exact h i
 
+theorem peak_attained (xs : Block Int) : ∃ i, (xs i).natAbs = peak xs := by
+  by_cases hz : peak xs = 0
+  · exact ⟨0, by have := le_peak xs 0; omega⟩
+  apply Classical.byContradiction
+  intro h
+  have he (i : Lane) : (xs i).natAbs ≠ peak xs := fun hi => h ⟨i, hi⟩
+  have := peak_le xs (peak xs - 1) (fun i => by have := he i; have := le_peak xs i; omega)
+  omega
+
 set_option exponentiation.threshold 512 in
 /-- Bound the log of any finite binary32 magnitude measured in ticks. -/
 theorem fits32 (p : Nat) (hp : p ≤ max32) : p.log2 ≤ 276 := by

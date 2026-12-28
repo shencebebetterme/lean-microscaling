@@ -97,3 +97,5 @@ python tests/ml_dtypes_check.py
 ```
 
 Across 328,198 scalar conversions at scale 1, every non-NaN output matched `ml_dtypes» bit for bit. For 15,384 E4M3 and 127 E5M2 cases both outputs were NaNs with different bits. The comparison checks FP8 NaN class and reports those byte differences separately. It uses FP8 NONSAT and FP4/6 SAT, excluding FP4/6 NaN inputs whose scalar conversion is implementation-defined.
+
+For a block-level check, the same script independently selects both candidate scales using NumPy, clips before casting to FP8, and compares the winning scale and every code on 370 binary32 blocks. It feeds the encoded bytes back into `packed-dot` and checks 1,850 results against exact dots of the independently reconstructed values.

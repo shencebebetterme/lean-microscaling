@@ -4,9 +4,12 @@ Exercise all bfloat16 bit patterns promoted exactly to binary32, plus the
 two binary32 neighbors of every relevant midpoint and the midpoint itself.
 Only NaN payload/sign differences are canonicalized in the FP8 comparison.
 """
+from itertools import product
+
 import ml_dtypes as ml
 import numpy as np
 
+from binary32 import ticks
 from floating import BASE, FP8, batch
 
 TYPES = {
@@ -56,8 +59,63 @@ def compare(send, k, dtype):
     return len(words)
 
 
+def source_blocks():
+    rng = np.random.default_rng(52)
+    for exponent in (-145, -128, -84, -30, -2, 0, 4, 15, 45, 64, 90, 118, 126):
+        for _ in range(4):
+            yield np.ldexp(rng.uniform(-1.95, 1.95, size=32), exponent).astype(np.float32)
+    for _ in range(20):
+        magnitudes = rng.integers(0, 0x7f800000, 32, dtype=np.uint32)
+        signs = rng.integers(0, 2, 32, dtype=np.uint32) << 31
+        yield (magnitudes | signs).view(np.float32)
+    yield np.array([0., -0.] * 16, dtype=np.float32)
+    yield np.array([57344, 61440, 464, 448, 1, 2, -0., np.finfo(np.float32).tiny] * 4,
+                   dtype=np.float32)
+
+
+def best_block(k, x):
+    """Independent §6.3 scale selection. Clip FP8 before its NONSAT cast."""
+    dtype = TYPES[k]
+    largest = np.float32(ml.finfo(dtype).max)
+    max_exp = int(np.frexp(largest)[1]) - 1
+    peak = max(abs(x))
+
+    def candidate(adj):
+        raw = int(np.frexp(peak)[1]) - 1 - max_exp + adj
+        exponent = max(-127, min(127, raw)) if peak else 0
+        with np.errstate(all="ignore"):
+            scaled = np.ldexp(x, -exponent)
+            q = np.clip(scaled, -largest, largest).astype(dtype)
+        # Binary64 has enough exponent range for exact power-of-two rescaling.
+        values = [ticks(float(t)) for t in np.ldexp(q.astype(np.float64), exponent)]
+        loss = sum((ticks(float(t)) - v)**2 for t, v in zip(x, values))
+        return loss, adj, exponent + 127, q.view(np.uint8).tolist(), values
+
+    return min(candidate(0), candidate(1))
+
+
+def compare_blocks(send):
+    blocks = list(source_blocks())
+    enc = {}
+    for k, i in product(TYPES, range(len(blocks))):
+        x = blocks[i]
+        out = send("encode32", k, *(f"{int(w):08x}" for w in x.view(np.uint32)))
+        _, adj, scale, codes, values = best_block(k, x)
+        assert (out["adjustment"], out["scale_byte"], out["codes"]) == (adj, scale, codes), (k, i)
+        enc[k, i] = scale, out["packed"], values
+    count = 0
+    for a, b, i in product(TYPES, TYPES, range(len(blocks))):
+        sx, bx, x = enc[a, i]
+        sy, by, y = enc[b, (29*i + 11) % len(blocks)]
+        out = send("packed-dot", a, b, sx, sy, *bx, *by)
+        assert int(out["dot_ticks2"]) == sum(u*v for u, v in zip(x, y)), (a, b, i)
+        count += 1
+    print(f"Checked {len(enc)} binary32 blocks and {count:,} packed dots against ml_dtypes reconstructions.")
+
+
 if __name__ == "__main__":
     print(f"NumPy {np.__version__}, ml_dtypes {ml.__version__}")
     with batch() as command:
         total = sum(compare(command, k, dtype) for k, dtype in TYPES.items())
-    print(f"Checked {total:,} conversions.")
+        print(f"Checked {total:,} conversions.")
+        compare_blocks(command)

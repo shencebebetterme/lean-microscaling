@@ -116,6 +116,12 @@ theorem block_uniform (k : Kind) (adj : Bool) (xs : Block Int) (hp : peak xs ≤
     (xs i - reconstruct k adj xs i).natAbs ≤ uniformBudget k adj (choose k adj (peak xs)) :=
   Nat.le_trans (block_error k adj xs i) (budget_le_uniform k adj xs hp)
 
+/-- With default scaling the clipping endpoint is excluded, so this
+inequality is strict even when the maximum was rounded down to the last code. -/
+theorem default_strict (k : Kind) (xs : Block Int) (hp : peak xs ≤ max32) (i : Lane) :
+    (xs i - reconstruct k false xs i).natAbs < uniformBudget k false (choose k false (peak xs)) :=
+  (error_bounds k _ (xs i)).2.2 (Nat.lt_of_le_of_lt (le_peak xs i) (peak_range k false _ hp))
+
 /-- SSE of an arbitrary block of finite codes at scale s, in squared ticks. -/
 def squaredError {k : Kind} (xs : Block Int) (s : Scale) (qs : Block (Finite k)) : Nat :=
   ((List.finRange 32).map fun i => (xs i - (qs i).value s).natAbs ^ 2).sum

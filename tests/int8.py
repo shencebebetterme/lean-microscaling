@@ -95,6 +95,62 @@ def blocks(send):
     print(f"Checked {2 * (len(cases)+1):,} INT8 blocks with both scale choices.", flush=True)
 
 
+def check_optimum(send, k, xs):
+    """Brute-force all 255 scales with Python's exact rational nearest-even."""
+    def sse(s):
+        d = 1 << (s + 16)
+        return sum((x - d*coefficient(k, x, d))**2 for x in xs)
+
+    losses = [sse(s) for s in range(255)]
+    peak = max(map(abs, xs))
+    raw = peak.bit_length() - 1 - 149
+    default = 127 + max(-127, min(127, raw)) if peak else 127
+    up = 127 + max(-127, min(127, raw+1)) if peak else 127
+    # Check global minimality first. Then check the implementation's tie policy.
+    out = send("optimize", k, 149, *xs)
+    assert int(out["sse_ticks2"]) == min(losses), (k, xs, out)
+    s = min([default, up, max(default-1, 0)], key=losses.__getitem__)
+    d = 1 << (s+16)
+    padded = xs + [0] * (32-len(xs))
+    qs = [coefficient(k, x, d) for x in padded]
+    lo, hi = min(0, *xs), max(0, *xs)
+    candidates = [lo, hi] + [z*d + d//2 for z in range(INT8[k], 127) if lo <= z*d + d//2 <= hi]
+    bound = max(abs(x - d*coefficient(k, x, d)) for x in candidates)
+    expected = dict(scale_byte=s, scale_exponent=s-127, exponent_delta=s-default,
+                    packed=[q & 255 for q in qs], reconstructed_ticks=[str(q*d) for q in qs],
+                    error_bound_ticks=str(bound), sse_ticks2=str(losses[s]))
+    assert out == expected, (k, xs, out, expected)
+    return losses[s], s-default
+
+
+def global_scales(send):
+    rng = random.Random(0x0C08)
+    cases = [[0], [-UNIT, UNIT//128], [UNIT] + [UNIT//128]*31, [65*UNIT//64],
+             [511*UNIT//256], [-MAX32*UNIT, MAX32*UNIT], [-MAX32*UNIT]]
+    # Exercise every finite default scale, including both clamping boundaries.
+    for s in range(255):
+        d = 1 << (s+16)
+        cases.append([-(64*d + rng.randrange(63*d)), rng.randrange(64*d), d//2, 1])
+    for _ in range(32):
+        p = rng.randrange(1, MAX32*UNIT)
+        cases.append([rng.randint(-p, p) for _ in range(32)])
+    deltas = {k: set() for k in INT8}
+    for xs in cases:
+        a, u = check_optimum(send, "int8", xs)
+        b, v = check_optimum(send, "int8-symmetric", xs)
+        assert a <= b
+        deltas["int8"].add(u)
+        deltas["int8-symmetric"].add(v)
+    assert all(ds == {-1, 0, 1} for ds in deltas.values())
+    # Any representable input must return exactly, even if its scale changes.
+    for k in INT8:
+        for s in (0, 1, 126, 127, 128, 253, 254):
+            low = -127 if s == 254 else INT8[k]
+            xs = [rng.randint(low, 127) << (s+16) for _ in range(32)]
+            assert check_optimum(send, k, xs)[0] == 0
+    print(f"Compared {2*len(cases)+14} INT8 optima with exhaustive search over 255 scales.", flush=True)
+
+
 def mixed(send):
     count = 0
     rng = random.Random(0x8D07)
@@ -121,7 +177,8 @@ def cli():
         accumulator_bits=21, coefficient_sum="524288", dot_ticks2=str(128*UNIT**2))
     demo = run("demo", "int8")
     assert "20-bit signed MAC  -524288" in demo and "21-bit signed MAC  524288" in demo
-    bad = []
+    bad = [["optimize", "e2m1", 0, 1], ["optimize", "int8", 150, 1],
+           ["optimize", "int8", 0], ["optimize", "int8-symmetric", 0, *range(33)]]
     for k in INT8:
         bad.extend([["round", k, 127, "nonsat", 0, 1], ["round", k, 255, "sat", 0, -1],
                     ["packed-dot", k, k, 255, 0, *([1]*64)],
@@ -143,5 +200,6 @@ if __name__ == "__main__":
         scalars(command)
         sharp(command)
         blocks(command)
+        global_scales(command)
         mixed(command)
     cli()

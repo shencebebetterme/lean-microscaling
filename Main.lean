@@ -7,13 +7,14 @@ open Lean (Json toJson)
 private def usage : String :=
   "mx demo [e5m2|int8]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
   "mx round FORMAT SCALE_BYTE {sat|nonsat} {SHIFT|f32} N...\nmx encode32 FORMAT WORD...\n" ++
+  "mx optimize {int8|int8-symmetric} SHIFT N...\n" ++
   "mx analyze [FORMAT] SHIFT N...\nmx dot [LEFT [RIGHT]] SHIFT X1 ... X32 Y1 ... Y32\n" ++
   "mx packed-dot LEFT RIGHT SCALE_X SCALE_Y X_BYTES... Y_BYTES...\n" ++
   "Use e2m1, e2m3, e3m2, e4m3, e5m2, int8 (full), or int8-symmetric.\n" ++
   "N, X, Y are integer numerators over 2^SHIFT, SHIFT = 0..149. Analyze zero-pads 1..32 inputs.\n" ++
   "FP8 and INT8 round also accept nan, inf, -inf. Only FP8 supports nonsat. Bytes are decimal.\n" ++
   "Use eight hex digits per binary32 word with f32 or encode32.\n" ++
-  "Batch accepts round, encode32, analyze, dot and packed-dot, one command per input line."
+  "Batch accepts round, encode32, analyze, optimize, dot and packed-dot, one command per input line."
 
 private def profile? : String → Option Profile
   | "e2m1" => some (.fp .e2m1)
@@ -109,18 +110,25 @@ private def roundCodes (k : Profile) (s : Scale) (mode : FP.Mode) (shift : Nat)
       return (FP.round k s x).code.val
   return toJson codes
 
-private def report (k : Profile) (xs : Block Int) (a legacy : Bool) : Json :=
-  let p := k.compress a xs
+private def packedFields (k : Profile) (p : k.Packed) (limit loss : Nat) : List (String × Json) :=
   let s := k.scale p
-  let limit := if legacy then FP.uniformBudget .e2m1 a s else k.budget a xs
-  Json.mkObj [
-    ("adjustment", toJson a.toNat),
-    ("scale_byte", toJson s.val),
+  [("scale_byte", toJson s.val),
     ("scale_exponent", toJson s.exponent),
     ("packed", toJson (List.ofFn fun i => (k.data p i).val)),
     ("reconstructed_ticks", toJson (List.ofFn fun i => toString (k.values p i))),
     ("error_bound_ticks", toJson (toString limit)),
-    ("sse_ticks2", toJson (toString (k.loss a xs)))]
+    ("sse_ticks2", toJson (toString loss))]
+
+private def report (k : Profile) (xs : Block Int) (a legacy : Bool) : Json :=
+  let p := k.compress a xs
+  let limit := if legacy then FP.uniformBudget .e2m1 a (k.scale p) else k.budget a xs
+  Json.mkObj (("adjustment", toJson a.toNat) :: packedFields k p limit (k.loss a xs))
+
+private def optimizeReport (r : IntRange) (xs : Block Int) : Json :=
+  let p := INT8.optimize r xs
+  let limit := INT8.worst r p.scale (INT8.negPeak xs) (INT8.posPeak xs)
+  let delta := p.scale.exponent - (INT8.choose false (peak xs)).exponent
+  Json.mkObj (("exponent_delta", toJson delta) :: packedFields (.int8 r) p limit (p.sse xs))
 
 private def analyze (k : Profile) (xs : Block Int) (legacy : Bool) : Json :=
   Json.mkObj [("best_adjustment", toJson (k.best xs).toNat),
@@ -225,6 +233,10 @@ private def jsonCommand? (args : List String) : Option Json := do
         | .int8 r => (INT8.Binary32.scalar r s w).val)
     roundCodes k s m (← shift.toNat?) nums
   | "encode32" :: fmt :: words => encode32 (← profile? fmt) words
+  | "optimize" :: fmt :: shift :: nums =>
+    let .int8 r ← profile? fmt | none
+    let xs ← shift.toNat?.bind (parseBlock · nums)
+    return optimizeReport r xs
   | "analyze" :: rest =>
     let (k, tail) := takeProfile rest
     let shift :: nums := tail | none

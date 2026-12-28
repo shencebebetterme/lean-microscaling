@@ -5,36 +5,41 @@ open MX
 open Lean (Json toJson)
 
 private def usage : String :=
-  "mx demo [e5m2]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
+  "mx demo [e5m2|int8]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
   "mx round FORMAT SCALE_BYTE {sat|nonsat} {SHIFT|f32} N...\nmx encode32 FORMAT WORD...\n" ++
   "mx analyze [FORMAT] SHIFT N...\nmx dot [LEFT [RIGHT]] SHIFT X1 ... X32 Y1 ... Y32\n" ++
   "mx packed-dot LEFT RIGHT SCALE_X SCALE_Y X_BYTES... Y_BYTES...\n" ++
-  "Formats: e2m1, e2m3, e3m2, e4m3, e5m2 (table also accepts int8).\n" ++
+  "Use e2m1, e2m3, e3m2, e4m3, e5m2, int8 (full), or int8-symmetric.\n" ++
   "N, X, Y are integer numerators over 2^SHIFT, SHIFT = 0..149. Analyze zero-pads 1..32 inputs.\n" ++
-  "FP8 round also accepts nan, inf, -inf. Only FP8 supports nonsat. Bytes are decimal.\n" ++
+  "FP8 and INT8 round also accept nan, inf, -inf. Only FP8 supports nonsat. Bytes are decimal.\n" ++
   "Use eight hex digits per binary32 word with f32 or encode32.\n" ++
   "Batch accepts round, encode32, analyze, dot and packed-dot, one command per input line."
 
-private def kind? : String → Option FP.Kind
-  | "e2m1" => some .e2m1
-  | "e2m3" => some .e2m3
-  | "e3m2" => some .e3m2
-  | "e4m3" => some .e4m3
-  | "e5m2" => some .e5m2
+private def profile? : String → Option Profile
+  | "e2m1" => some (.fp .e2m1)
+  | "e2m3" => some (.fp .e2m3)
+  | "e3m2" => some (.fp .e3m2)
+  | "e4m3" => some (.fp .e4m3)
+  | "e5m2" => some (.fp .e5m2)
+  | "int8" | "int8-full" | "int8-asymmetric" => some (.int8 .full)
+  | "int8-symmetric" => some (.int8 .symmetric)
   | _ => none
 
-private def kindName : FP.Kind → String
-  | .e2m1 => "e2m1"
-  | .e2m3 => "e2m3"
-  | .e3m2 => "e3m2"
-  | .e4m3 => "e4m3"
-  | .e5m2 => "e5m2"
+private def profileName : Profile → String
+  | .fp .e2m1 => "e2m1"
+  | .fp .e2m3 => "e2m3"
+  | .fp .e3m2 => "e3m2"
+  | .fp .e4m3 => "e4m3"
+  | .fp .e5m2 => "e5m2"
+  | .int8 .full => "int8"
+  | .int8 .symmetric => "int8-symmetric"
 
 private def widths : IO Unit := do
-  let kinds : List FP.Kind := [.e2m1, .e2m3, .e3m2, .e4m3, .e5m2]
-  IO.println (String.intercalate "," ("left/right" :: kinds.map kindName))
+  let kinds : List Profile := [.fp .e2m1, .fp .e2m3, .fp .e3m2, .fp .e4m3, .fp .e5m2,
+    .int8 .full, .int8 .symmetric]
+  IO.println (String.intercalate "," ("left/right" :: kinds.map profileName))
   for a in kinds do
-    IO.println (String.intercalate "," (kindName a :: kinds.map fun b => toString (FP.width a b)))
+    IO.println (String.intercalate "," (profileName a :: kinds.map fun b => toString (Profile.width a b)))
 
 private def render : Value → String
   | .finite x => toString x
@@ -74,77 +79,79 @@ private def word? (arg : String) : Option FP.Binary32.Word := do
     n * 16 + if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10) 0
   if h : bits < 2^32 then some ⟨bits, h⟩ else none
 
-private def encode32 (k : FP.Kind) (args : List String) : Option Json := do
+private def encode32 (k : Profile) (args : List String) : Option Json := do
   guard (1 ≤ args.length && args.length ≤ 32)
   let bits ← args.mapM word?
   let ws : Block FP.Binary32.Word := fun i => bits[i.val]?.getD 0
   let special := bits.any FP.Binary32.special
-  let adj := if special then false else FP.best k (FP.Binary32.inputs ws)
-  let enc := FP.Binary32.encode k adj ws
-  let packed := FP.packBits k enc.lanes
+  let adj := if special then false else k.best (FP.Binary32.inputs ws)
+  let enc := k.encode32 adj ws
+  let packed := k.packBits enc.lanes
   return Json.mkObj [
     ("adjustment", if special then Json.null else toJson adj.toNat),
     ("scale_byte", toJson enc.scale.val),
     ("codes", toJson (List.ofFn fun i => (enc.lanes i).val)),
     ("packed", toJson (List.ofFn fun i => (packed i).val))]
 
-private def roundCodes (k : FP.Kind) (s : Scale) (mode : FP.Mode) (shift : Nat)
+private def roundCodes (k : Profile) (s : Scale) (mode : FP.Mode) (shift : Nat)
     (args : List String) : Option Json := do
   guard (shift ≤ 149 && !args.isEmpty)
   let unit : Int := 2 ^ (149 - shift)
   let codes ← args.mapM fun arg => do
     let src ← source? unit arg
     match k with
-    | .e4m3 => return (FP.Eight.e4m3.scalar mode s src).val
-    | .e5m2 => return (FP.Eight.e5m2.scalar mode s src).val
-    | _ =>
+    | .fp .e4m3 => return (FP.Eight.e4m3.scalar mode s src).val
+    | .fp .e5m2 => return (FP.Eight.e5m2.scalar mode s src).val
+    | .int8 r => return (INT8.scalar r s src).code.val
+    | .fp k =>
       guard (mode == .sat)
       let .finite x := src | none
       return (FP.round k s x).code.val
   return toJson codes
 
-private def report (k : FP.Kind) (xs : Block Int) (a legacy : Bool) : Json :=
-  let p := FP.compress k a xs
-  let limit := if legacy then FP.uniformBudget k a p.scale else FP.budget k a xs
+private def report (k : Profile) (xs : Block Int) (a legacy : Bool) : Json :=
+  let p := k.compress a xs
+  let s := k.scale p
+  let limit := if legacy then FP.uniformBudget .e2m1 a s else k.budget a xs
   Json.mkObj [
     ("adjustment", toJson a.toNat),
-    ("scale_byte", toJson p.scale.val),
-    ("scale_exponent", toJson p.scale.exponent),
-    ("packed", toJson (List.ofFn fun i => (p.data i).val)),
-    ("reconstructed_ticks", toJson (List.ofFn fun i => toString (p.values i))),
+    ("scale_byte", toJson s.val),
+    ("scale_exponent", toJson s.exponent),
+    ("packed", toJson (List.ofFn fun i => (k.data p i).val)),
+    ("reconstructed_ticks", toJson (List.ofFn fun i => toString (k.values p i))),
     ("error_bound_ticks", toJson (toString limit)),
-    ("sse_ticks2", toJson (toString (FP.loss k a xs)))]
+    ("sse_ticks2", toJson (toString (k.loss a xs)))]
 
-private def analyze (k : FP.Kind) (xs : Block Int) (legacy : Bool) : Json :=
-  Json.mkObj [("best_adjustment", toJson (FP.best k xs).toNat),
+private def analyze (k : Profile) (xs : Block Int) (legacy : Bool) : Json :=
+  Json.mkObj [("best_adjustment", toJson (k.best xs).toNat),
     ("profiles", toJson [report k xs false legacy, report k xs true legacy])]
 
-private def dotReport (a b : FP.Kind) (x y : Block Int) (legacy : Bool) : Json :=
-  let u := FP.best a x
-  let v := FP.best b y
-  let q := FP.fixedDot forward (FP.compress a u x) (FP.compress b v y)
-  let bound := if legacy then FP4.dotBound u v x y else FP.dotBound a b u v x y
-  let extra := if legacy then [] else [("accumulator_bits", toJson (FP.width a b))]
+private def dotReport (a b : Profile) (x y : Block Int) (legacy : Bool) : Json :=
+  let u := a.best x
+  let v := b.best y
+  let q := Profile.fixedDot forward a b (a.compress u x) (b.compress v y)
+  let bound := if legacy then FP4.dotBound u v x y else Profile.dotBound a b u v x y
+  let extra := if legacy then [] else [("accumulator_bits", toJson (Profile.width a b))]
   Json.mkObj (extra ++ [("adjustments", toJson [u.toNat, v.toNat]),
     ("exact_ticks2", toJson (toString (dot x y))),
     ("quantized_ticks2", toJson (toString q)),
     ("error_bound_ticks2", toJson (toString bound))])
 
-private def packed? (k : FP.Kind) (scale : String) (data : List String) : Option (FP.Packed k) := do
+private def packed? (k : Profile) (scale : String) (data : List String) : Option k.Packed := do
   let s ← byte? scale
   let bs ← data.mapM byte?
   if h : bs.length = 4 * k.format.width then
-    FP.parse? k s fun i => bs[i.val]'(h.symm ▸ i.isLt)
+    k.parse? s fun i => bs[i.val]'(h.symm ▸ i.isLt)
   else none
 
-private def packedReport (a b : FP.Kind) (sx sy : String) (data : List String) : Option Json := do
+private def packedReport (a b : Profile) (sx sy : String) (data : List String) : Option Json := do
   let n := 4 * a.format.width
   let x ← packed? a sx (data.take n)
   let y ← packed? b sy (data.drop n)
-  let w := FP.width a b
+  let w := Profile.width a b
   return Json.mkObj [("accumulator_bits", toJson w),
-    ("coefficient_sum", toJson (toString (FP.mac w forward.lanes x y).toInt)),
-    ("dot_ticks2", toJson (toString (FP.fixedDot forward x y)))]
+    ("coefficient_sum", toJson (toString (Profile.mac a b w forward.lanes x y).toInt)),
+    ("dot_ticks2", toJson (toString (Profile.fixedDot forward a b x y)))]
 
 private def demo : IO Unit := do
   IO.println "One 7.5, n copies of 0.5, then zeros. The probe reads lane 0."
@@ -175,45 +182,66 @@ private def demo8 : IO Unit := do
   IO.println s!"{FP.width .e5m2 .e5m2}-bit signed MAC  {FP.fixedDot forward p p / u}"
   IO.println s!"64-bit signed MAC  {small / u}"
 
+private def demoInt8 : IO Unit := do
+  let x := INT8.Examples.tailBlock
+  IO.println "MXINT8 on [-511/256, 5/512, 0, ...]. SSE in units of (1/512)^2."
+  IO.println "Range\t\tS\tq0\tq1\tSSE\tbest"
+  for r in [IntRange.full, .symmetric] do
+    let name := if r == .full then "[-128,127]" else "[-127,127]"
+    for a in [false, true] do
+      let p := INT8.compress r a x
+      let scale := 64 * (INT8.step p.scale : Int) / Examples.one
+      let loss := INT8.loss r a x / ((2^140)^2)
+      let win := if a == INT8.best r x then "*" else ""
+      IO.println s!"{name}\t{scale}\t{p.ints 0}\t{p.ints 1}\t{loss}\t{win}"
+  let f := Profile.Examples.full
+  let p := f.extreme
+  IO.println "32 copies of -128 per operand, coefficient sum before scaling"
+  for w in [20, 21] do
+    IO.println s!"{w}-bit signed MAC  {(Profile.mac f f w forward.lanes p p).toInt}"
+
 private def invalid : IO UInt32 := do
   IO.eprintln usage
   return 2
 
-private def takeKind : List String → Option FP.Kind × List String
+private def takeProfile : List String → Option Profile × List String
   | [] => (none, [])
-  | arg :: rest => match kind? arg with
+  | arg :: rest => match profile? arg with
     | some k => (some k, rest)
     | none => (none, arg :: rest)
 
 private def jsonCommand? (args : List String) : Option Json := do
   match args with
   | "round" :: fmt :: scale :: mode :: shift :: nums =>
-    let k ← kind? fmt
+    let k ← profile? fmt
     let s ← (byte? scale).bind readScale
-    guard (!nums.isEmpty && (mode == "sat" || (mode == "nonsat" && k.format.width == 8)))
+    let fp8 := k == .fp .e4m3 || k == .fp .e5m2
+    guard (!nums.isEmpty && (mode == "sat" || (mode == "nonsat" && fp8)))
     let m : FP.Mode := if mode == "sat" then .sat else .nonsat
     if shift == "f32" then
       let ws ← nums.mapM word?
-      return toJson (ws.map fun w => (FP.Binary32.scalar k m s w).val)
+      return toJson (ws.map fun w => match k with
+        | .fp kind => (FP.Binary32.scalar kind m s w).val
+        | .int8 r => (INT8.Binary32.scalar r s w).val)
     roundCodes k s m (← shift.toNat?) nums
-  | "encode32" :: fmt :: words => encode32 (← kind? fmt) words
+  | "encode32" :: fmt :: words => encode32 (← profile? fmt) words
   | "analyze" :: rest =>
-    let (k, tail) := takeKind rest
+    let (k, tail) := takeProfile rest
     let shift :: nums := tail | none
     let xs ← shift.toNat?.bind (parseBlock · nums)
-    return analyze (k.getD .e2m1) xs k.isNone
+    return analyze (k.getD (.fp .e2m1)) xs k.isNone
   | "dot" :: rest =>
-    let (left, next) := takeKind rest
-    let (right, tail) := takeKind next
+    let (left, next) := takeProfile rest
+    let (right, tail) := takeProfile next
     let shift :: nums := tail | none
     guard (nums.length == 64)
     let d ← shift.toNat?
     let x ← parseBlock d (nums.take 32)
     let y ← parseBlock d (nums.drop 32)
-    let a := left.getD .e2m1
+    let a := left.getD (.fp .e2m1)
     return dotReport a (right.getD a) x y left.isNone
   | "packed-dot" :: left :: right :: sx :: sy :: data =>
-    packedReport (← kind? left) (← kind? right) sx sy data
+    packedReport (← profile? left) (← profile? right) sx sy data
   | _ => none
 
 /-- One JSON response per line. An invalid line yields null and sets exit 2,
@@ -238,14 +266,15 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | [] | ["demo"] => demo
   | ["demo", "e5m2"] => demo8
+  | ["demo", "int8"] => demoInt8
   | ["widths"] => widths
   | ["--help"] => IO.println usage
   | "table" :: fmt :: scale :: flags =>
-    let some f := if fmt == "int8" then some Format.int8 else (kind? fmt).map FP.Kind.format
-      | return ← invalid
+    let some k := profile? fmt | return ← invalid
     let some s := byte? scale | return ← invalid
-    unless flags.isEmpty || (f == .int8 && flags == ["symmetric"]) do return ← invalid
-    table f s (if flags.isEmpty then .full else .symmetric)
+    unless flags.isEmpty || (fmt == "int8" && flags == ["symmetric"]) do return ← invalid
+    let r := if k == .int8 .symmetric || !flags.isEmpty then IntRange.symmetric else .full
+    table k.format s r
   | ["batch"] => return ← batch
   | _ =>
     let some result := jsonCommand? args | return ← invalid

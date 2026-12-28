@@ -1,4 +1,4 @@
-"""Independent exact checks for MXFP rounding, packed bytes and mixed dots."""
+"""Exact MXFP checks and shared independent oracles for all seven profiles."""
 import csv
 import json
 import random
@@ -18,6 +18,8 @@ PARAMS = {
     "e5m2": (123, 15, Fraction(1, 65536)),
 }
 FP8 = ("e4m3", "e5m2")
+INT8 = {"int8": -128, "int8-symmetric": -127}
+PROFILES = (*PARAMS, *INT8)
 # Use the field-by-field Python decoder, independent of the Lean positive grid.
 BASE = {k: [int(decode(k, i, 0)) for i in range(last + 1)]
         for k, (last, _, _) in PARAMS.items()}
@@ -80,12 +82,45 @@ def scalar_cases(send, case):
 
 def pack(k, codes):
     """Concatenate the lanes as one little-endian integer."""
-    width = FORMATS[k]
+    width = 8 if k in INT8 else FORMATS[k]
     bits = sum(c << (i * width) for i, c in enumerate(codes))
     return list(bits.to_bytes(4 * width, "little"))
 
 
+def integer_profile(k, xs, adj):
+    """Enumerate signed coefficients. Maximize the error at interval endpoints
+    and every midpoint in the signed interval, independent of Lean's formula.
+    """
+    lo, hi = min(0, *xs), max(0, *xs)
+    peak = max(-lo, hi)
+    raw = peak.bit_length() - 1 - 149 + adj
+    exp = max(-127, min(127, raw)) if peak else 0
+    scale = 127 + exp
+    step = int(decode("int8", 1, scale))
+    grid = range(INT8[k], 128)
+
+    def nearest(x):
+        return min(grid, key=lambda z: (abs(x - z * step), z % 2))
+
+    qs = [nearest(x) for x in xs]
+    values = [q * step for q in qs]
+    bound = max(abs(x - nearest(x) * step) for x in (lo, hi))
+    for q in range(INT8[k], 127):
+        midpoint = (q * step + (q + 1) * step) // 2
+        if lo <= midpoint <= hi:
+            bound = max(bound, midpoint - q * step)
+    errors = [abs(x-y) for x, y in zip(xs, values)]
+    assert max(errors) <= bound < step
+    if adj and raw <= 127:
+        assert bound <= step // 2
+    return dict(adjustment=adj, scale_byte=scale, scale_exponent=exp,
+                packed=[q & 255 for q in qs], reconstructed_ticks=list(map(str, values)),
+                error_bound_ticks=str(bound), sse_ticks2=str(sum(e*e for e in errors)))
+
+
 def profile(k, xs, adj):
+    if k in INT8:
+        return integer_profile(k, xs, adj)
     last, max_exp, _ = PARAMS[k]
     peak = max(map(abs, xs))
     e = peak.bit_length() - 1 - 149 - max_exp + adj
@@ -124,14 +159,20 @@ def coefficient(k, i):
 
 
 def width(a, b):
-    return (32 * coefficient(a, -1) * coefficient(b, -1)).bit_length() + 1
+    def cap(k):
+        return -INT8[k] if k in INT8 else coefficient(k, -1)
+    return (32 * cap(a) * cap(b)).bit_length() + 1
+
+
+def quantum(k):
+    return Fraction(1, 64) if k in INT8 else PARAMS[k][2]
 
 
 def check_packed(send, a, b, x, y):
     sx, sy = x["scale_byte"], y["scale_byte"]
     out = send("packed-dot", a, b, sx, sy, *x["packed"], *y["packed"])
     exact = sum(int(u)*int(v) for u, v in zip(x["reconstructed_ticks"], y["reconstructed_ticks"]))
-    scale = PARAMS[a][2] * PARAMS[b][2] * (1 << (sx + sy + 44))
+    scale = quantum(a) * quantum(b) * (1 << (sx + sy + 44))
     assert out == dict(accumulator_bits=width(a, b), coefficient_sum=str(exact / scale),
                        dot_ticks2=str(exact)), (a, b, out, exact)
     return exact
@@ -155,6 +196,10 @@ def check_pair(send, a, b, case):
 
 
 def full_block(k, s, negative):
+    if k in INT8:
+        raw = (INT8[k] if negative else 127) & 255
+        ticks = int(decode("int8", raw, s, k == "int8-symmetric"))
+        return dict(scale_byte=s, packed=[raw] * 32, reconstructed_ticks=[ticks] * 32)
     i = PARAMS[k][0]
     ticks = (-1 if negative else 1) * (BASE[k][i] << s)
     return dict(scale_byte=s, packed=pack(k, [code(k, i, negative)] * 32),
@@ -163,12 +208,13 @@ def full_block(k, s, negative):
 
 def check_widths(send):
     rows = list(csv.DictReader(run("widths").splitlines()))
-    assert len(rows) == len(PARAMS)
-    assert {row["left/right"] for row in rows} == set(PARAMS)
+    assert list(rows[0]) == ["left/right", *PROFILES]
+    assert [row["left/right"] for row in rows] == list(PROFILES)
     for row in rows:
         a = row["left/right"]
-        for b in PARAMS:
+        for b in PROFILES:
             assert int(row[b]) == width(a, b)
+            check_packed(send, a, b, full_block(a, 254, True), full_block(b, 254, True))
             check_packed(send, a, b, full_block(a, 254, False), full_block(b, 254, False))
             check_packed(send, a, b, full_block(a, 0, False), full_block(b, 254, True))
 
@@ -200,7 +246,7 @@ def check_bad():
         ["round", "e4m3", 127, "sat", 150, 1],
         ["round", "e5m2", 127, "other", 0, 1],
         ["round", "e5m2", 127, "sat", 0],
-        ["analyze", "int8", 0, 1],
+        ["analyze", "int8-unknown", 0, 1],
         ["analyze", "e5m2", 0, *range(33)],
         ["analyze", "e2m3", 0, -MAX32 - 1],
         ["dot", "e2m1", "e5m2", 0, *range(63)],
@@ -235,7 +281,7 @@ def main(send):
             x, y = [[rng.randrange(-(1 << bits), 1 << bits) for _ in range(32)] for _ in range(2)]
             check_pair(send, a, b, (shift, x, y))
     bad = check_bad()
-    print(f"Checked 175 blocks, 75 mixed-format dots, 125 packed dots, 25 widths and {bad} invalid inputs.",
+    print(f"Checked 175 FP blocks, 75 FP dots, 222 packed dots, 49 widths and {bad} invalid inputs.",
           flush=True)
     cases = [(k, s, mode) for k in PARAMS for s in range(255)
              for mode in (["sat", "nonsat"] if k in FP8 else ["sat"])]

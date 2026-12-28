@@ -4,8 +4,9 @@ import math
 import random
 import struct
 import subprocess
+from fractions import Fraction
 
-from floating import BASE, FP8, PARAMS, batch, code, pack, profile
+from floating import BASE, FP8, INT8, PROFILES, batch, code, pack, profile
 from reference import MX, UNIT, run
 
 
@@ -22,6 +23,11 @@ def sat_code(k, s, w):
     v = scalar_value(w)
     if math.isnan(v):
         return {"e4m3": 127, "e5m2": 126}.get(k, 0)
+    if k in INT8:
+        if math.isinf(v):
+            return (INT8[k] if v < 0 else 127) & 255
+        q = round(Fraction(ticks(v), 1 << (s + 16)))
+        return max(INT8[k], min(127, q)) & 255
     grid = BASE[k]
     if math.isinf(v):
         idx = len(grid) - 1
@@ -55,13 +61,14 @@ def check_words(send):
     rng = random.Random(32)
     words = limits + [rng.getrandbits(32) for _ in range(512)]
     scalars = blocks = 0
-    for k in PARAMS:
+    for k in PROFILES:
         for s in (0, 1, 127, 128, 254):
             actual = send("round", k, s, "sat", "f32", *(f"0x{w:08X}" for w in words))
             assert actual == [sat_code(k, s, w) for w in words]
             scalars += len(words)
         for xs in ([0, 0x80000000], [1, 0x80000001, 0x007fffff], [0x7f7fffff, 0xff7fffff],
-                   [0x3f800000, 0x80000000, 1, 0x80000001]):
+                   [0x3f800000, 0x80000000, 1, 0x80000001],
+                   [0xbfff8000, 0x3c200000], [0xff7fffff], [0x7f7fffff]):
             check_block(send, k, xs)
             blocks += 1
         for i in range(32):
@@ -83,7 +90,7 @@ def check_cli():
         assert p.returncode == 2 and not p.stdout
     p = subprocess.run([MX, "encode32", "e5m2", *(["00000000"] * 33)], capture_output=True)
     assert p.returncode == 2 and not p.stdout
-    for k in set(PARAMS) - set(FP8):
+    for k in set(PROFILES) - set(FP8):
         p = subprocess.run([MX, "round", k, "127", "nonsat", "f32", "00000000"], capture_output=True)
         assert p.returncode == 2 and not p.stdout
 

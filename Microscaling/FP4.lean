@@ -28,7 +28,7 @@ theorem table_correct : ∀ c : Nibble, ∀ r : IntRange,
   exact h c
 
 /-- Step in ticks at the bottom of the E2M1 grid, equal to S/2. -/
-def step (s : Scale) : Int := 2 ^ (s.val + 15)
+def step (s : Scale) : Int := 2 ^ (s.val + 21)
 
 theorem step_pos (s : Scale) : 0 < step s := by
   exact Int.pow_pos (by decide)
@@ -41,7 +41,7 @@ theorem decode_value (r : IntRange) (s : Scale) (cs : Block Nibble) (i : Lane) :
   simp only [decode, readScale_encode, table_correct, value, step]
   split
   · rfl
-  · simp only [scaleValue, Int.pow_add]
+  · simp only [scaleValue, show s.val + 21 = (s.val + 6) + 15 from rfl, Int.pow_add 2 (s.val + 6) 15]
     have h : (2 : Int)^15 = 32768 := by decide
     rw [h]
     split <;> congr 1 <;> grind
@@ -117,6 +117,27 @@ theorem exact_value (s : Scale) (c : Nibble) :
     value s (round s (value s c)) = value s c := by
   have h := (rne s (value s c) c).1
   omega
+
+/-- Numeric inputs have no sign at zero. Re-encoding a negative zero
+therefore produces positive zero. All other codes survive bit for bit. -/
+theorem roundtrip (s : Scale) (c : Nibble) :
+    round s (value s c) = if c = 8 then 0 else c := by
+  have unique : ∀ a b : Nibble, coeff a = coeff b → coeff b ≠ 0 → a = b := by
+    decide +kernel
+  have zeros : ∀ b : Nibble, coeff b = 0 → b = 0 ∨ b = 8 := by decide
+  have hs := step_pos s
+  by_cases h : coeff c = 0
+  · have hv : value s c = 0 := by simp [value, h]
+    have hz : round s 0 = 0 := by
+      simp [round, roundAt, nearestMag, sign, Int.le_of_lt hs]
+      <;> rfl
+    rw [hv, hz]
+    rcases zeros c h with h0 | h8
+    · subst c; decide
+    · subst c; decide
+  · have hc : c ≠ 8 := by intro he; subst c; exact h rfl
+    rw [ite_eq_right hc]
+    exact unique _ _ (Int.eq_of_mul_eq_mul_right (Int.ne_of_gt hs) (exact_value s c)) h
 
 /-- Below 4S the error is at most S/2. Up to 6S it is at most S.
 The last interval also covers saturation up to 8S (exclusive). -/

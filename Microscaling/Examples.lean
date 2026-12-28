@@ -4,7 +4,7 @@ import Microscaling.Packed
 namespace MX.Examples
 open FP4
 
-def one : Int := 2 ^ 143
+def one : Int := 2 ^ 149
 
 /-- One outlier at 7.5, n values at 0.5, then zeros. -/
 def outlier (n : Lane) : Block Int := fun i =>

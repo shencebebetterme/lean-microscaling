@@ -1,6 +1,6 @@
 import Microscaling.Block
 
-/-! Exact dot products, with products and error bounds measured in 2⁻²⁸⁶.
+/-! Exact dot products, with products and error bounds measured in 2⁻²⁹⁸.
 The matrix representation groups rows of A and columns of B into blocks of 32. -/
 namespace MX.FP4
 

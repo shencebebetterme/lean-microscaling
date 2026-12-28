@@ -1,6 +1,10 @@
 name = "lean-microscaling"
 version = "0.1.0"
-defaultTargets = ["Microscaling"]
+defaultTargets = ["Microscaling", "mx"]
 
 [[lean_lib]]
 name = "Microscaling"
+
+[[lean_exe]]
+name = "mx"
+root = "Main"

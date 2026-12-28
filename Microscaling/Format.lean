@@ -1,7 +1,8 @@
 import Std
 
 /-! OCP MX 1.1 §§5.1–5.4. The common element unit is 2⁻¹⁶, the smallest
-E5M2 subnormal. After scaling, the common unit (one tick) is 2⁻¹⁴³.
+E5M2 subnormal. One tick is 2⁻¹⁴⁹ so all finite binary32 inputs fit the grid.
+A scale byte b thus multiplies the element integer by 2^(b + 6).
 A separate constructor keeps negative zero observable at the decoder. -/
 namespace MX
 
@@ -71,7 +72,7 @@ theorem readScale_encode (s : Scale) : readScale s.castSucc = some s := by
   simp [readScale, s.isLt]
 
 /-- Largest finite binary32 value expressed in ticks. -/
-def max32 : Nat := (2^24 - 1) * 2^(104 + 143)
+def max32 : Nat := (2^24 - 1) * 2^(104 + 149)
 
 structure Policy where
   intRange : IntRange := .full
@@ -79,7 +80,7 @@ structure Policy where
 
 def scaleValue (p : Policy) (s : Scale) : Value → Value
   | .finite n =>
-    let x := n * 2 ^ s.val
+    let x := n * 2 ^ (s.val + 6)
     if x.natAbs ≤ max32 then .finite x else p.overflow x
   | v => v
 
@@ -93,8 +94,8 @@ theorem nan_block (p : Policy) {f : Format} (cs : Block (Code f)) (i : Lane) :
 
 theorem decode_finite (p : Policy) {f : Format} (cs : Block (Code f))
     (i : Lane) (s : Scale) (n : Int) (hc : element p.intRange f (cs i) = .finite n)
-    (hr : (n * 2 ^ s.val).natAbs ≤ max32) :
-    decode p (f := f) ⟨s.castSucc, cs⟩ i = .finite (n * 2 ^ s.val) := by
+    (hr : (n * 2 ^ (s.val + 6)).natAbs ≤ max32) :
+    decode p (f := f) ⟨s.castSucc, cs⟩ i = .finite (n * 2 ^ (s.val + 6)) := by
   simp [decode, readScale_encode, hc, scaleValue, hr]
 
 end MX

@@ -96,11 +96,12 @@ def profile(k, xs, adj):
         i = min(range(last + 1), key=lambda j: (abs(abs(x) - grid[j]), j % 2))
         codes.append(code(k, i, x < 0))
         values.append(-grid[i] if x < 0 else grid[i])
-    # Find the largest actual spacing below the final binade or on
-    # the whole grid. This calculation does not use the Lean gap formulas.
+    # On [0,peak] the extrema are at the endpoint or at one of the
+    # midpoints. Scan *all* such midpoints independently of the Lean shortcut.
     top = 1 << (max_exp + s + 22)
-    gap = max(b-a for a, b in zip(grid, grid[1:]) if peak > top or b <= top)
-    bound = max(gap // 2, peak - grid[-1])
+    end_error = min(abs(peak - t) for t in grid)
+    gaps = [(b-a)//2 for a, b in zip(grid, grid[1:]) if a+b <= 2*peak]
+    bound = max([end_error, *gaps])
     assert max(abs(x-y) for x, y in zip(xs, values)) <= bound
     uniform = (top >> (int(k[3])+2)) if adj else 2*top - grid[-1]
     assert bound <= uniform
@@ -172,6 +173,26 @@ def check_widths(send):
             check_packed(send, a, b, full_block(a, 0, False), full_block(b, 254, True))
 
 
+def check_sharp(send):
+    # At the minimum scale we can expose every interval by selecting a
+    # small peak. Lane 1 witnesses the largest loss for that exact peak.
+    count = 0
+    for k, grid in BASE.items():
+        ceiling = 1 << (23 + PARAMS[k][1])
+        mids = [(a+b)//2 for a, b in zip(grid, grid[1:])]
+        peaks = {0, 1, *grid, ceiling-1, *(m+d for m in mids for d in (-1, 0, 1))}
+        for p in sorted(peaks):
+            candidates = [p] + [m for m in mids if m <= p]
+            witness = max(candidates, key=lambda x: min(abs(x-y) for y in grid))
+            result = send("analyze", k, 149, p, -witness)["profiles"][0]
+            assert result["scale_byte"] == (127 if p == 0 else 0), (k, p, result)
+            seen = abs(witness + int(result["reconstructed_ticks"][1]))
+            exact = min(abs(witness-y) for y in grid)
+            assert int(result["error_bound_ticks"]) == seen == exact, (k, p, witness, result)
+            count += 1
+    print(f"Checked {count:,} attained peak-dependent error bounds.", flush=True)
+
+
 def check_bad():
     cases = [
         ["round", "e3m2", 127, "nonsat", 0, 1],
@@ -203,6 +224,7 @@ def check_bad():
 
 def main(send):
     check_widths(send)
+    check_sharp(send)
     rng = random.Random(0xF6F8)
     for k in PARAMS:
         for shift, block in [(0, [0]), (149, [1, -1]), (0, [MAX32, -MAX32]),

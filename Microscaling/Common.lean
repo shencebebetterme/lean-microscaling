@@ -30,6 +30,18 @@ theorem le_peak (xs : Block Int) (i : Lane) : (xs i).natAbs ≤ peak xs := by
       · exact Nat.le_trans (ih h) (Nat.le_max_right _ _)
   exact aux _ (List.mem_ofFn.mpr ⟨i, rfl⟩)
 
+theorem peak_le (xs : Block Int) (p : Nat) (h : ∀ i, (xs i).natAbs ≤ p) : peak xs ≤ p := by
+  have aux (l : List Nat) (hl : ∀ x ∈ l, x ≤ p) : l.foldr max 0 ≤ p := by
+    induction l with
+    | nil => exact Nat.zero_le _
+    | cons x l ih =>
+      apply Nat.max_le_of_le_of_le (hl _ (by simp))
+      exact ih fun t ht => hl t (by simp [ht])
+  apply aux
+  intro x hx
+  obtain ⟨i, rfl⟩ := List.mem_ofFn.mp hx
+  exact h i
+
 set_option exponentiation.threshold 512 in
 /-- Bound the log of any finite binary32 magnitude measured in ticks. -/
 theorem fits32 (p : Nat) (hp : p ≤ max32) : p.log2 ≤ 276 := by

@@ -137,16 +137,7 @@ def inputs (ws : Block Word) : Block Int := fun i => ticks (ws i)
 
 theorem peak_bound (ws : Block Word) (hf : ∀ i, special (ws i) = false) :
     peak (inputs ws) ≤ max32 := by
-  have aux (l : List Nat) (h : ∀ x ∈ l, x ≤ max32) : l.foldr max 0 ≤ max32 := by
-    induction l with
-    | nil => exact Nat.zero_le _
-    | cons x l ih =>
-      apply Nat.max_le_of_le_of_le (h _ (by simp))
-      exact ih fun t ht => h t (by simp [ht])
-  apply aux
-  intro x hx
-  obtain ⟨i, rfl⟩ := List.mem_ofFn.mp hx
-  exact finite_bound _ (hf i)
+  exact peak_le _ _ (fun i => finite_bound _ (hf i))
 
 def encode (k : Kind) (a : Bool) (ws : Block Word) : Encoded k.format :=
   if (List.ofFn ws).any special then

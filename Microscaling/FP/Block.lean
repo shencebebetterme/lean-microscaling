@@ -1,5 +1,5 @@
 import Microscaling.Common
-import Microscaling.FP.Error
+import Microscaling.FP.Sharp
 
 /-! OCP MX 1.1 §6.3. Each finite block gets one clamped UE8M0 scale.
 Zero blocks use 1. Any nonfinite source instead sets the NaN scale. -/
@@ -65,11 +65,30 @@ theorem adjusted_no_clipping (k : Kind) (xs : Block Int) (hp : peak xs ≤ max32
 
 /-- Peak-aware budget, valid even for inputs beyond the binary32 range. -/
 def budget (k : Kind) (adj : Bool) (xs : Block Int) : Nat :=
-  bound k (choose k adj (peak xs)) (peak xs)
+  worst k (choose k adj (peak xs)) (peak xs)
 
 theorem block_error (k : Kind) (adj : Bool) (xs : Block Int) (i : Lane) :
     (xs i - reconstruct k adj xs i).natAbs ≤ budget k adj xs :=
-  error_bound k _ _ _ (le_peak xs i)
+  worst_upper k _ _ _ (le_peak xs i)
+
+/-- The bound is sharp even when p must be the actual maximum of a block.
+Lane 0 sets the scale, lane 1 realizes the maximum error. -/
+theorem budget_attained (k : Kind) (adj : Bool) (p : Nat) :
+    ∃ xs : Block Int, peak xs = p ∧
+      (xs 1 - reconstruct k adj xs 1).natAbs = budget k adj xs := by
+  obtain ⟨x, hx, he⟩ := worst_attained k (choose k adj p) p
+  let xs : Block Int := fun i => if i = 0 then p else x
+  have hp : peak xs = p := by
+    apply Nat.le_antisymm
+    · apply peak_le
+      intro i
+      unfold xs
+      split <;> omega
+    · have h := le_peak xs 0
+      simpa [xs] using h
+  refine ⟨xs, hp, ?_⟩
+  simp only [reconstruct, budget, hp]
+  exact he
 
 /-- A scale-only bound. With adjustment the peak lies strictly below
 the final binade. Without it the last interval may involve clipping. -/
@@ -86,6 +105,7 @@ theorem budget_le_uniform (k : Kind) (adj : Bool) (xs : Block Int) (hp : peak xs
   have he' := Nat.mul_lt_mul_of_pos_right he (factor_pos s)
   have tail : k.tail * factor s = 2 * k.top * factor s - units k k.last * factor s :=
     Nat.sub_mul _ _ _
+  apply Nat.le_trans (worst_le_bound k s (peak xs))
   change bound k s (peak xs) ≤ uniformBudget k adj s
   change peak xs < (if adj then 1 else 2) * k.top * factor s at hr
   simp only [bound, weight, uniformBudget]

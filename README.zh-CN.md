@@ -1,6 +1,6 @@
-# lean-microscaling
+# Lean Microscaling · 微缩放格式
 
-[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh)
+[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 用 Lean 4 验证 **MXFP4、两种 MXFP6、两种 MXFP8 和两种 MXINT8 编码范围**。从 Float32 原始位模式出发，证明覆盖舍入、共享尺度、打包、定宽点积和混合格式矩阵乘法。每 32 个元素共享一个 UE8M0 尺度。Lean 库没有外部依赖。
 

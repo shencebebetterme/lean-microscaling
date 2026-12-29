@@ -1,6 +1,6 @@
-# lean-microscaling
+# Lean Microscaling
 
-[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh)
+[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 Lean 4 proofs for **MXFP4, both MXFP6 formats, both MXFP8 formats and both MXINT8 ranges**, from binary32 input words to packed blocks and mixed-format matrix multiplication. All seven profiles share one UE8M0 scale per 32 elements. The Lean package has no external dependencies.
 

@@ -8,3 +8,8 @@ name = "Microscaling"
 [[lean_exe]]
 name = "mx"
 root = "Main"
+
+# Optional bulk comparison against NumPy. The public issuer uses the Lean kernel.
+[[lean_exe]]
+name = "narrow-test"
+root = "tests.NarrowBatch"

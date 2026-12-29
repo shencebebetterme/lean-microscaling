@@ -27,3 +27,5 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: -r requirements-interop.txt
           python tests/ml_dtypes_check.py
+      - name: Compare MXFP4 dots across all adjacent binary16 boundaries
+        run: python tests/narrow_numpy.py

@@ -1,0 +1,41 @@
+{
+  "accumulator": "3f803000",
+  "blocks": [
+    {
+      "left": {
+        "codes": "7e4a3b197e4a3b197e4a3b197e4a3b19",
+        "scale": 124
+      },
+      "right": {
+        "codes": "225aaaa2225aaaa2225aaaa2225aaaa2",
+        "scale": 125
+      },
+      "word": "3f800000"
+    },
+    {
+      "left": {
+        "codes": "7e4a3b197e4a3b197e4a3b197e4a3b19",
+        "scale": 120
+      },
+      "right": {
+        "codes": "294aaaa2294aaaa2294aaaa2294aaaa2",
+        "scale": 119
+      },
+      "word": "3ac00000"
+    },
+    {
+      "left": {
+        "codes": "e8192a3b192a3b192a3b192a3b192a3b",
+        "scale": 113
+      },
+      "right": {
+        "codes": "67441155441155441155441155441155",
+        "scale": 112
+      },
+      "word": "b3000000"
+    }
+  ],
+  "comparison": "3c01",
+  "output": "3c02",
+  "version": 1
+}

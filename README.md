@@ -1,6 +1,6 @@
 # Lean Microscaling
 
-[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Double rounding](Microscaling/Narrow/README.md) · [Checks](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 Lean 4 proofs for **MXFP4, both MXFP6 formats, both MXFP8 formats and both MXINT8 ranges**, from binary32 input words to packed blocks and mixed-format matrix multiplication. All seven profiles share one UE8M0 scale per 32 elements. The Lean package has no external dependencies.
 
@@ -183,3 +183,35 @@ python tests/ml_dtypes_check.py
 Across 328,198 floating-point scalar conversions at scale 1, every non-NaN output matched `ml_dtypes` bit for bit. For 15,384 E4M3 and 127 E5M2 cases both outputs were NaNs with different bits. The comparison checks FP8 NaN class and reports those byte differences separately. It uses FP8 NONSAT and FP4/6 SAT, excluding FP4/6 NaN inputs whose scalar conversion is implementation-defined.
 
 All 132,102 INT8 scalar conversions agree byte for byte with NumPy `rint`, `clip` and an `int8` cast. The block-level check independently selects both candidate scales using NumPy, clips before casting to FP8, and compares the winning scale and every code on 546 binary32 blocks. It feeds the encoded bytes back into `packed-dot` and checks 3,822 results across all 49 profile pairs against exact dots of the independently reconstructed values.
+
+## Can two correct roundings give the wrong half?
+
+Yes. These two 96-lane MXFP4 × MXFP4 dots differ in one input sign bit.
+NumPy on CPU returns the same binary32 accumulator and the same binary16 cast
+for both. The exact dots lie on opposite sides of a binary16 midpoint.
+
+| CPU recording | Exact dot | Binary32 | Cast to half | Nearest half of exact dot |
+|---|---|---|---|---|
+| [Above](examples/narrow-above.json) | 1 + 3·2⁻¹¹ + 2⁻²⁵ | `3f803000` | `3c02` | `3c02` |
+| [Below](examples/narrow-below.json) | 1 + 3·2⁻¹¹ − 2⁻²⁵ | `3f803000` | `3c02` | **`3c01`** |
+
+The accumulator lands on the midpoint and the cast chooses its even neighbour.
+[Lean proves](Microscaling/Narrow/Dot.lean) that the lower case has strictly
+larger error despite each stage rounding correctly. With exact block dots,
+two blocks are necessary and [sufficient at every adjacent binary16
+magnitude pair, for either sign](Microscaling/Narrow/Sign.lean).
+
+```sh
+lake build
+out=$(mktemp -d)
+python3 -S scripts/narrow.py examples/narrow-above.json --write "$out/Above.lean"
+python3 -S scripts/narrow.py examples/narrow-above.json --verify "$out/Above.lean"
+python3 -S scripts/narrow.py examples/narrow-below.json --write "$out/Below.lean"  # exit 1
+```
+
+The [file checker](scripts/narrow.py) runs Lean with `--trust=0` for both
+verdicts. The [format and reproduction guide](Microscaling/Narrow/README.md)
+covers finite words, exact per-block arithmetic, the independent binary64
+comparison and signed zero. The [NumPy sweep](tests/narrow_numpy.py) checked
+190,458 directed two-block cases against Lean and observed 63,486 double
+roundings. The inputs deliberately target boundaries.

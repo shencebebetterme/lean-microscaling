@@ -1,6 +1,6 @@
 # Lean Microscaling · 微缩放格式
 
-[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [双重舍入](Microscaling/Narrow/README.zh-CN.md) · [验证脚本](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 用 Lean 4 验证 **MXFP4、两种 MXFP6、两种 MXFP8 和两种 MXINT8 编码范围**。从 Float32 原始位模式出发，证明覆盖舍入、共享尺度、打包、定宽点积和混合格式矩阵乘法。每 32 个元素共享一个 UE8M0 尺度。Lean 库没有外部依赖。
 
@@ -178,3 +178,32 @@ python tests/ml_dtypes_check.py
 尺度为 1 的 328,198 次浮点转换中，所有非 NaN 输出均与 `ml_dtypes` 逐位一致。E4M3 有 15,384 次、E5M2 有 127 次双方均为 NaN 但位模式不同。测试单列这些差异。对照采用 FP8 NONSAT 及 FP4/6 SAT，排除了规范允许由实现自行处理的 FP4/6 标量 NaN 输入。
 
 两种 INT8 范围共 132,102 次标量转换与 NumPy 先 `rint`、再 `clip`、最后转 `int8` 的结果逐字节一致。块级对照独立计算两个候选尺度，在 FP8 类型转换前做饱和截断，核对 546 个 Float32 块的最优尺度和全部元素编码。脚本再把打包字节交给 `packed-dot`，用独立重构值的精确点积核对全部 49 种组合的 3,822 个结果。
+
+## 两次舍入各自正确，最后的半精度结果还会错吗？
+
+会。下表两次 MXFP4 × MXFP4 点积各有 96 个通道，输入只相差一个符号位。
+NumPy CPU 实测的 Float32 累加字和转成 Float16 的结果都相同，精确点积却在
+两个相邻半精度数的中点两侧。
+
+| CPU 记录 | 精确点积 | Float32 | 转为半精度 | 精确点积最近的半精度字 |
+|---|---|---|---|---|
+| [略高于中点](examples/narrow-above.json) | 1 + 3·2⁻¹¹ + 2⁻²⁵ | `3f803000` | `3c02` | `3c02` |
+| [略低于中点](examples/narrow-below.json) | 1 + 3·2⁻¹¹ − 2⁻²⁵ | `3f803000` | `3c02` | **`3c01`** |
+
+Float32 累加字恰好落在中点，第二次舍入按偶数规则选择相邻的偶数字。
+[Lean 证明](Microscaling/Narrow/Dot.lean)下侧样例的两步舍入各自正确，最终误差却严格更大。
+在每个块点积精确的条件下，至少需要两个块才能出现这种偏差。
+[对每一对相邻的有限半精度幅值，正负两侧各用两个块就足够](Microscaling/Narrow/Sign.lean)。
+
+```sh
+lake build
+out=$(mktemp -d)
+python3 -S scripts/narrow.py examples/narrow-above.json --write "$out/Above.lean"
+python3 -S scripts/narrow.py examples/narrow-above.json --verify "$out/Above.lean"
+python3 -S scripts/narrow.py examples/narrow-below.json --write "$out/Below.lean"  # 退出码 1
+```
+
+[文件检查器](scripts/narrow.py)对两类结论都运行 `lean --trust=0`。
+[格式与复采指南](Microscaling/Narrow/README.zh-CN.md)说明了有限字、精确块点积、
+独立 Float64 对照和带符号零的边界。[NumPy 实测](tests/narrow_numpy.py)在
+190,458 组特意靠近边界的双块输入中测得 63,486 次双重舍入偏差，逐条与 Lean 核对一致。

@@ -1,0 +1,30 @@
+{
+  "accumulator": "b87fe000",
+  "blocks": [
+    {
+      "left": {
+        "codes": "f6c2b391f6c2b391f6c2b391f6c2b391",
+        "scale": 117
+      },
+      "right": {
+        "codes": "225aaaa2225aaaa2225aaaa2225aaaa2",
+        "scale": 118
+      },
+      "word": "b8800000"
+    },
+    {
+      "left": {
+        "codes": "68192a3b192a3b192a3b192a3b192a3b",
+        "scale": 113
+      },
+      "right": {
+        "codes": "67441155441155441155441155441155",
+        "scale": 112
+      },
+      "word": "33000000"
+    }
+  ],
+  "comparison": "8400",
+  "output": "8400",
+  "version": 1
+}

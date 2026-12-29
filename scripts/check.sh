@@ -12,3 +12,5 @@ python3 tests/binary32.py
 python3 tests/int8.py
 python3 tests/ggml.py
 python3 tests/ggml_replay.py
+lake env lean --trust=0 -DwarningAsError=true tests/Narrow.lean
+python3 -S tests/narrow_replay.py

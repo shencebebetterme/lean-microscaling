@@ -1,8 +1,54 @@
 # Lean Microscaling · 微缩放格式
 
-[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 用 Lean 4 验证 **MXFP4、两种 MXFP6、两种 MXFP8 和两种 MXINT8 编码范围**。从 Float32 原始位模式出发，证明覆盖舍入、共享尺度、打包、定宽点积和混合格式矩阵乘法。每 32 个元素共享一个 UE8M0 尺度。Lean 库没有外部依赖。
+
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-microscaling)
+
+## 证明了哪些结论？
+
+设块内最大绝对值为 M，指数调整量 a 取 0 或 1。非零块的尺度指数为 floor(log₂ M) − maxExp + a，限制在 [−127, 127]。全零块取 S = 1。下表给出输入在 Float32 有限范围内时的**逐元素绝对误差界**。两列的 S 分别指各自选择的尺度。五种浮点格式在 a = 1 时都能避免截断。MXINT8 的条件见表后说明。
+
+| 格式 | 命令行名称 | maxExp | 最大有限幅值 | a = 0 | a = 1 | 元素载荷字节数 | 同格式乘加位宽 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MXFP4 E2M1 | `e2m1` | 2 | 6 | < 2S | ≤ S/2 | 16 | 14 |
+| MXFP6 E2M3 | `e2m3` | 2 | 7.5 | < S/2 | ≤ S/8 | 24 | 18 |
+| MXFP6 E3M2 | `e3m2` | 4 | 28 | < 4S | ≤ S | 24 | 24 |
+| MXFP8 E4M3 | `e4m3` | 8 | 448 | < 64S | ≤ 8S | 32 | 42 |
+| MXFP8 E5M2 | `e5m2` | 15 | 57,344 | < 8,192S | ≤ 2,048S | 32 | 70 |
+| MXINT8 非对称 | `int8` | 0 | 2 | < S/64 | ≤ S/128\* | 32 | 21 |
+| MXINT8 对称 | `int8-symmetric` | 0 | 127/64 | < S/64 | ≤ S/128\* | 32 | 20 |
+
+\* 两种 MXINT8 都有一个整数位，这里统一取 maxExp = 0，与 [Microsoft 的 INT8 参数](https://github.com/microsoft/microxcaling/blob/main/mx/formats.py)一致。a = 1 的半步界要求 M < 2¹²⁷。达到该阈值后，上调会超出尺度范围，本实现将尺度钳位到字节 254。两种调整结果相同，误差仍严格小于 S/64。对有限 Float32 输入块，非对称范围的负数始终满足半步界。[尺度证明](Microscaling/INT8/Scale.lean)和[最大有限输入反例](Microscaling/INT8/Overflow.lean)给出边界。
+
+**MXINT8 的精确最坏误差。** 将输入和步长 d 都用 2⁻¹⁴⁹ 为单位的整数刻度表示。取 n = max(0, −min xᵢ)、p = max(0, max xᵢ)，负端容量 C 为 128 或 127。对整数刻度区间 [−n, p]，最小统一上界是
+
+$$
+E = \max\{\min(\max(n,p),d/2),\ n-Cd,\ p-127d\}.
+$$
+
+[`worst_le_iff`](Microscaling/INT8/Sharp.lean) 验证整个区间，[`budget_attained`](Microscaling/INT8/Block.lean) 构造同时满足这对正负峰值、并达到上界的块。该界是区间内最坏情况，某个给定块的各项误差可能都更小。
+
+**两个候选与全局最优。** `analyze`、`encode32` 和 `dot` 的 `best` 在 a = 0、1 的两个尺度和全部合法载荷中最小化 SSE，平局选 0。额外的 `optimize` 命令仅用于 MXINT8。它还比较默认尺度的前一个有限尺度，仅在严格改进时采用。对任意整数刻度输入，[`global_optimal`](Microscaling/INT8/Optimize.lean) 证明这至多三个候选能取得 **全部 255 个有限尺度和全部合法载荷**中的最小 SSE。更粗的网格无法比上调一级更好。对非零块，尺度比默认值低两级或更多时，仅最大元素带来的损失就超过其余位置可能节省的总量。[排除其他尺度的证明](Microscaling/INT8/ScaleSearch.lean)也覆盖尺度上下限。
+
+例如 `mx optimize int8 7 -128 1` 将 −1 和 1/128 编成字节 `[128,1]`，尺度为 1/2，误差为零。对称范围在该尺度无法精确表示 −1，平局保留尺度 1。`optimize_roundtrip` 证明每个可表示块经优化后均能无损恢复数值，尺度和字节可以改变。
+
+**浮点格式的精确最坏误差。** 令 q 为 M 按最近值、平局取偶规则舍入后的幅值索引，w(q) 为相应的缩放后数值。比较 |M − w(q)| 和 q 前一个间隔的一半，取较大者，q 为零时前一间隔按零计算。[`worst_le_iff`](Microscaling/FP/Sharp.lean) 证明这就是对称整数刻度区间上的最小统一上界。[`budget_attained`](Microscaling/FP/Block.lean) 进一步构造了峰值恰好为 M 且达到该界的块。命令行显式指定格式时采用这个更紧的界。
+
+| 证明模块 | 关键结果 |
+|---|---|
+| [字段解码](Microscaling/Format.lean) · [有限编码](Microscaling/FP/Format.lean) | `element_code` 证明幅值表与独立的逐字段解码器一致。`reserved_iff` 验证 FP8 非有限编码的排除条件。 |
+| [二分查找](Microscaling/FP/Search.lean) · [舍入](Microscaling/FP/Rounding.lean) | 证明最近偶数幅值解唯一。`rne` 比较全部带符号的有限候选编码，`roundtrip` 验证回读，`round_clamp` 验证舍入后饱和的语义。 |
+| [局部误差](Microscaling/FP/Error.lean) · [块量化](Microscaling/FP/Block.lean) | 证明相邻区间内的半间距界、饱和误差精确值、共享指数范围和块误差界。`best_optimal` 对**两种候选尺度下全部有限编码组合**最小化总平方误差，平局时取 a = 0。 |
+| [INT8 补码](Microscaling/INT8/Format.lean) · [有符号舍入](Microscaling/INT8/Rounding.lean) · [打包](Microscaling/INT8/Packed.lean) | 两种范围都证明了合法字节往返、最近值与平局取偶、两端饱和、打包回读和拒绝条件。 |
+| [32 位移位](Microscaling/INT8/BitRound.lean) · [字段转换](Microscaling/INT8/Fields.lean) · [共享尺度](Microscaling/INT8/FieldBlock.lean) | `scalarBits_eq`、`encodeBits_eq` 证明直接取字段、移位和加偏置与精确整数语义一致。右移前的两次 32 位加法均不溢出。给定 a 后可直接按字段编码，选择 a 时使用精确 SSE。 |
+| [Float32 原始位模式](Microscaling/FP/Binary32.lean) | 保留负零，验证有限值范围和特殊块语义。`serialized_dot_error` 将原始输入、序列化字节、校验、解包和定宽点积连成一个误差定理。 |
+| [存储布局](Microscaling/FP/Layout.lean) · [点积内核](Microscaling/FP/Packed.lean) | 自选紧密布局，较早的元素放在低位，每四个 FP6 编码占三个字节。任意位模式都能双向回读。有限值内核逐项校验，在累加后统一缩放。 |
+| [矩阵](Microscaling/Profile/Matrix.lean) · [定宽乘加](Microscaling/Profile/Accumulator.lean) · [序列化](Microscaling/Profile/Binary32.lean) | `exact_iff` 给出乘加位宽的充要条件。`packedMatmul_error` 给出 (m × 32k) 与 (32k × n) 矩阵乘积的逐项误差界，左右格式和分块策略可独立选择。`serialized_matmul_error` 从成功校验的原始字编码一路证明到矩阵输出。 |
+| [FP4 兼容性](Microscaling/FP/Compatibility.lean) | 对任意输入，通用算法与旧版七个分界点算法得到相同的编码、重构值、总平方误差和调整量。 |
+
+点积误差界对各位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和，其中 eₓ、eᵧ 是两块各自的逐元素误差界。矩阵定理再对各块求和。点积和矩阵界是保守上界。这些 MX 定理对尺度乘法和块间求和使用精确整数。单独的 GGML 模型还计入了 Float32 归约过程的舍入误差。证明覆盖 Lean 函数，尚未验证编译后的机器码或特定厂商硬件。
 
 ## MXFP4 推理内核在哪一步舍入？
 
@@ -85,49 +131,6 @@ lake build
 
 最后两条命令分别得到 `[126,127]` 和 `[123,124,252]`。E4M3 在 464 处恰好平局，向下舍入到 448。E5M2 在 61,440 处也恰好平局，却向上舍入并溢出。[标量转换证明](Microscaling/FP/Overflow.lean)说明，这两种判定都等价于先在指数上限不受约束的数值表上按目标精度舍入，再应用 SAT 或 NONSAT 规则。
 
-## 证明了哪些结论？
-
-设块内最大绝对值为 M，指数调整量 a 取 0 或 1。非零块的尺度指数为 floor(log₂ M) − maxExp + a，限制在 [−127, 127]。全零块取 S = 1。下表给出输入在 Float32 有限范围内时的**逐元素绝对误差界**。两列的 S 分别指各自选择的尺度。五种浮点格式在 a = 1 时都能避免截断。MXINT8 的条件见表后说明。
-
-| 格式 | 命令行名称 | maxExp | 最大有限幅值 | a = 0 | a = 1 | 元素载荷字节数 | 同格式乘加位宽 |
-|---|---|---:|---:|---:|---:|---:|---:|
-| MXFP4 E2M1 | `e2m1` | 2 | 6 | < 2S | ≤ S/2 | 16 | 14 |
-| MXFP6 E2M3 | `e2m3` | 2 | 7.5 | < S/2 | ≤ S/8 | 24 | 18 |
-| MXFP6 E3M2 | `e3m2` | 4 | 28 | < 4S | ≤ S | 24 | 24 |
-| MXFP8 E4M3 | `e4m3` | 8 | 448 | < 64S | ≤ 8S | 32 | 42 |
-| MXFP8 E5M2 | `e5m2` | 15 | 57,344 | < 8,192S | ≤ 2,048S | 32 | 70 |
-| MXINT8 非对称 | `int8` | 0 | 2 | < S/64 | ≤ S/128\* | 32 | 21 |
-| MXINT8 对称 | `int8-symmetric` | 0 | 127/64 | < S/64 | ≤ S/128\* | 32 | 20 |
-
-\* 两种 MXINT8 都有一个整数位，这里统一取 maxExp = 0，与 [Microsoft 的 INT8 参数](https://github.com/microsoft/microxcaling/blob/main/mx/formats.py)一致。a = 1 的半步界要求 M < 2¹²⁷。达到该阈值后，上调会超出尺度范围，本实现将尺度钳位到字节 254。两种调整结果相同，误差仍严格小于 S/64。对有限 Float32 输入块，非对称范围的负数始终满足半步界。[尺度证明](Microscaling/INT8/Scale.lean)和[最大有限输入反例](Microscaling/INT8/Overflow.lean)给出边界。
-
-**MXINT8 的精确最坏误差。** 将输入和步长 d 都用 2⁻¹⁴⁹ 为单位的整数刻度表示。取 n = max(0, −min xᵢ)、p = max(0, max xᵢ)，负端容量 C 为 128 或 127。对整数刻度区间 [−n, p]，最小统一上界是
-
-$$
-E = \max\{\min(\max(n,p),d/2),\ n-Cd,\ p-127d\}.
-$$
-
-[`worst_le_iff`](Microscaling/INT8/Sharp.lean) 验证整个区间，[`budget_attained`](Microscaling/INT8/Block.lean) 构造同时满足这对正负峰值、并达到上界的块。该界是区间内最坏情况，某个给定块的各项误差可能都更小。
-
-**两个候选与全局最优。** `analyze`、`encode32` 和 `dot` 的 `best` 在 a = 0、1 的两个尺度和全部合法载荷中最小化 SSE，平局选 0。额外的 `optimize` 命令仅用于 MXINT8。它还比较默认尺度的前一个有限尺度，仅在严格改进时采用。对任意整数刻度输入，[`global_optimal`](Microscaling/INT8/Optimize.lean) 证明这至多三个候选能取得 **全部 255 个有限尺度和全部合法载荷**中的最小 SSE。更粗的网格无法比上调一级更好。对非零块，尺度比默认值低两级或更多时，仅最大元素带来的损失就超过其余位置可能节省的总量。[排除其他尺度的证明](Microscaling/INT8/ScaleSearch.lean)也覆盖尺度上下限。
-
-例如 `mx optimize int8 7 -128 1` 将 −1 和 1/128 编成字节 `[128,1]`，尺度为 1/2，误差为零。对称范围在该尺度无法精确表示 −1，平局保留尺度 1。`optimize_roundtrip` 证明每个可表示块经优化后均能无损恢复数值，尺度和字节可以改变。
-
-**浮点格式的精确最坏误差。** 令 q 为 M 按最近值、平局取偶规则舍入后的幅值索引，w(q) 为相应的缩放后数值。比较 |M − w(q)| 和 q 前一个间隔的一半，取较大者，q 为零时前一间隔按零计算。[`worst_le_iff`](Microscaling/FP/Sharp.lean) 证明这就是对称整数刻度区间上的最小统一上界。[`budget_attained`](Microscaling/FP/Block.lean) 进一步构造了峰值恰好为 M 且达到该界的块。命令行显式指定格式时采用这个更紧的界。
-
-| 证明模块 | 关键结果 |
-|---|---|
-| [字段解码](Microscaling/Format.lean) · [有限编码](Microscaling/FP/Format.lean) | `element_code` 证明幅值表与独立的逐字段解码器一致。`reserved_iff` 验证 FP8 非有限编码的排除条件。 |
-| [二分查找](Microscaling/FP/Search.lean) · [舍入](Microscaling/FP/Rounding.lean) | 证明最近偶数幅值解唯一。`rne` 比较全部带符号的有限候选编码，`roundtrip` 验证回读，`round_clamp` 验证舍入后饱和的语义。 |
-| [局部误差](Microscaling/FP/Error.lean) · [块量化](Microscaling/FP/Block.lean) | 证明相邻区间内的半间距界、饱和误差精确值、共享指数范围和块误差界。`best_optimal` 对**两种候选尺度下全部有限编码组合**最小化总平方误差，平局时取 a = 0。 |
-| [INT8 补码](Microscaling/INT8/Format.lean) · [有符号舍入](Microscaling/INT8/Rounding.lean) · [打包](Microscaling/INT8/Packed.lean) | 两种范围都证明了合法字节往返、最近值与平局取偶、两端饱和、打包回读和拒绝条件。 |
-| [32 位移位](Microscaling/INT8/BitRound.lean) · [字段转换](Microscaling/INT8/Fields.lean) · [共享尺度](Microscaling/INT8/FieldBlock.lean) | `scalarBits_eq`、`encodeBits_eq` 证明直接取字段、移位和加偏置与精确整数语义一致。右移前的两次 32 位加法均不溢出。给定 a 后可直接按字段编码，选择 a 时使用精确 SSE。 |
-| [Float32 原始位模式](Microscaling/FP/Binary32.lean) | 保留负零，验证有限值范围和特殊块语义。`serialized_dot_error` 将原始输入、序列化字节、校验、解包和定宽点积连成一个误差定理。 |
-| [存储布局](Microscaling/FP/Layout.lean) · [点积内核](Microscaling/FP/Packed.lean) | 自选紧密布局，较早的元素放在低位，每四个 FP6 编码占三个字节。任意位模式都能双向回读。有限值内核逐项校验，在累加后统一缩放。 |
-| [矩阵](Microscaling/Profile/Matrix.lean) · [定宽乘加](Microscaling/Profile/Accumulator.lean) · [序列化](Microscaling/Profile/Binary32.lean) | `exact_iff` 给出乘加位宽的充要条件。`packedMatmul_error` 给出 (m × 32k) 与 (32k × n) 矩阵乘积的逐项误差界，左右格式和分块策略可独立选择。`serialized_matmul_error` 从成功校验的原始字编码一路证明到矩阵输出。 |
-| [FP4 兼容性](Microscaling/FP/Compatibility.lean) | 对任意输入，通用算法与旧版七个分界点算法得到相同的编码、重构值、总平方误差和调整量。 |
-
-点积误差界对各位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和，其中 eₓ、eᵧ 是两块各自的逐元素误差界。矩阵定理再对各块求和。点积和矩阵界是保守上界。这些 MX 定理对尺度乘法和块间求和使用精确整数。单独的 GGML 模型还计入了 Float32 归约过程的舍入误差。证明覆盖 Lean 函数，尚未验证编译后的机器码或特定厂商硬件。
 
 ## 命令速查
 

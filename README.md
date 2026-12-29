@@ -1,8 +1,54 @@
 # Lean Microscaling
 
-[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 Lean 4 proofs for **MXFP4, both MXFP6 formats, both MXFP8 formats and both MXINT8 ranges**, from binary32 input words to packed blocks and mixed-format matrix multiplication. All seven profiles share one UE8M0 scale per 32 elements. The Lean package has no external dependencies.
+
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-microscaling)
+
+## What is proved
+
+For nonzero peak magnitude M and adjustment a ∈ {0, 1}, the scale exponent is floor(log₂ M) − maxExp + a, clamped to [−127, 127]. The all-zero block uses S = 1. For finite inputs in binary32 range, the following **per-element absolute error bounds** use the S chosen in each column. Adjustment 1 prevents clipping for all five floating-point formats. The INT8 condition is given below.
+
+| Format | CLI | maxExp | Largest magnitude | a = 0 | a = 1 | Payload bytes | Same-format MAC bits |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MXFP4 E2M1 | `e2m1` | 2 | 6 | < 2S | ≤ S/2 | 16 | 14 |
+| MXFP6 E2M3 | `e2m3` | 2 | 7.5 | < S/2 | ≤ S/8 | 24 | 18 |
+| MXFP6 E3M2 | `e3m2` | 4 | 28 | < 4S | ≤ S | 24 | 24 |
+| MXFP8 E4M3 | `e4m3` | 8 | 448 | < 64S | ≤ 8S | 32 | 42 |
+| MXFP8 E5M2 | `e5m2` | 15 | 57,344 | < 8,192S | ≤ 2,048S | 32 | 70 |
+| MXINT8 full | `int8` | 0 | 2 | < S/64 | ≤ S/128\* | 32 | 21 |
+| MXINT8 symmetric | `int8-symmetric` | 0 | 127/64 | < S/64 | ≤ S/128\* | 32 | 20 |
+
+\* Both INT8 profiles use one integer bit and maxExp = 0, consistent with [Microsoft’s INT8 parameters](https://github.com/microsoft/microxcaling/blob/main/mx/formats.py). The adjusted half-step guarantee requires M < 2¹²⁷. At or above that threshold the requested scale would overflow. We clamp it to byte 254. Both adjustments now coincide and the error remains strictly below S/64. For finite binary32 blocks, negative inputs in the full range always satisfy the half-step bound. See the [scale proof](Microscaling/INT8/Scale.lean) and [maximum finite input counterexamples](Microscaling/INT8/Overflow.lean).
+
+**Sharp INT8 error.** Write the inputs and step d in units of 2⁻¹⁴⁹. Let n = max(0, −min xᵢ), p = max(0, max xᵢ) and C = 128 or 127 for the negative capacity. Over the integer tick interval [−n, p] the least uniform absolute error bound is
+
+$$
+E = \max\{\min(\max(n,p),d/2),\ n-Cd,\ p-127d\}.
+$$
+
+[`worst_le_iff`](Microscaling/INT8/Sharp.lean) covers the entire interval. [`budget_attained`](Microscaling/INT8/Block.lean) constructs a block with both prescribed peaks reaching this bound. An individual block can have smaller errors in every lane.
+
+**Two choices and global optimality.** In `analyze`, `encode32` and `dot`, `best` minimizes SSE over both adjustments and all legal payloads, preferring a = 0 on a tie. The separate INT8 command `optimize` also considers the scale one exponent below the default and takes it only on strict improvement. [`global_optimal`](Microscaling/INT8/Optimize.lean) proves that checking at most three candidates suffices to find a minimum over **all 255 finite scales and every legal payload** for arbitrary integer ticks. A coarser grid cannot improve on adjustment 1. For a nonzero block, moving down two or more exponents costs more on the peak lane than the other lanes can save in total. [The proof](Microscaling/INT8/ScaleSearch.lean) includes both scale clamps.
+
+For example, `mx optimize int8 7 -128 1` encodes −1 and 1/128 exactly as bytes `[128,1]` at S = 1/2. In the symmetric range −1 is out of range at this scale, and the tie rule retains S = 1. `optimize_roundtrip` proves numeric round-trip equality for every representable block, even if the scale and bytes change.
+
+**Sharp floating-point error.** Let q be the nearest-even magnitude index for M and w(q) its scaled value. The maximum over the symmetric integer tick interval is the larger of |M − w(q)| and half the gap immediately before q, taken as zero at q = 0. [`worst_le_iff`](Microscaling/FP/Sharp.lean) proves this is the least uniform bound. [`budget_attained`](Microscaling/FP/Block.lean) constructs a block with the prescribed peak attaining it. The CLI uses this tighter bound for explicit format names.
+
+| Source | Main results |
+|---|---|
+| [Fields](Microscaling/Format.lean) · [finite codes](Microscaling/FP/Format.lean) | `element_code` agrees with the separate field decoder. `reserved_iff` excludes all and only FP8 infinities and NaNs from finite arithmetic. |
+| [Search](Microscaling/FP/Search.lean) · [rounding](Microscaling/FP/Rounding.lean) | Binary search, uniqueness of nearest-even magnitude, signed `rne` against every finite competitor, `roundtrip` and `round_clamp`. |
+| [Local error](Microscaling/FP/Error.lean) · [blocks](Microscaling/FP/Block.lean) | Half the actual adjacent spacing, exact clipping error, scale range and sharp block bound. `best_optimal` minimizes total squared error over **all finite payloads at the two candidate scales**, favoring a = 0 on a tie. |
+| [INT8 fields](Microscaling/INT8/Format.lean) · [rounding](Microscaling/INT8/Rounding.lean) · [packing](Microscaling/INT8/Packed.lean) | Byte round trips, signed nearest-even conversion, both saturation limits, packed round trips and exact validation conditions for both ranges. |
+| [32-bit shift](Microscaling/INT8/BitRound.lean) · [word conversion](Microscaling/INT8/Fields.lean) · [shared scale](Microscaling/INT8/FieldBlock.lean) | `scalarBits_eq` and `encodeBits_eq` relate field extraction and biased shifts to exact integer semantics. Neither 32-bit addition before shifting can overflow. The field encoder takes an adjustment as input. Choosing the adjustment uses exact SSE. |
+| [Binary32](Microscaling/FP/Binary32.lean) | Raw sign preservation including −0, finite range, special blocks and `serialized_dot_error` for accepted serialized inputs. |
+| [Layout](Microscaling/FP/Layout.lean) · [kernel](Microscaling/FP/Packed.lean) | A dense local layout with the first lane in the low bits. Four FP6 codes fill three bytes. Both directions of the byte round trip hold for all bit patterns. The finite kernel validates every lane and applies the scales once. |
+| [Matrix](Microscaling/Profile/Matrix.lean) · [fixed width](Microscaling/Profile/Accumulator.lean) · [serialization](Microscaling/Profile/Binary32.lean) | `exact_iff` proves necessary and sufficient MAC width. `packedMatmul_error` bounds each entry of (m × 32k) times (32k × n), with independent operand formats and per-block adjustments. `serialized_matmul_error` starts from accepted encodings of raw input words. |
+| [FP4 compatibility](Microscaling/FP/Compatibility.lean) | The general encoder agrees with the original seven-threshold implementation on codes, reconstructed values, total squared error and adjustment choice for all inputs. |
+
+The dot bound sums |x|eᵧ + |y|eₓ + eₓeᵧ over lanes, using the two sharp block budgets. The matrix bound adds these over blocks. These MX dot and matrix theorems apply scales and final block sums exactly. The separate GGML model includes binary32 rounding during reduction. The proofs cover Lean definitions and leave compiled code and hardware conformance open.
 
 ## Where does a real MXFP4 kernel round?
 
@@ -90,49 +136,6 @@ lake build
 
 The last two commands return `[126,127]` and `[123,124,252]`. In E4M3 the tie at 464 rounds down to 448. In E5M2 the tie at 61,440 rounds up to the next binade and overflows. [The scalar proof](Microscaling/FP/Overflow.lean) relates both tests to nearest-even rounding with unbounded upper exponent, before applying SAT or NONSAT.
 
-## What is proved
-
-For nonzero peak magnitude M and adjustment a ∈ {0, 1}, the scale exponent is floor(log₂ M) − maxExp + a, clamped to [−127, 127]. The all-zero block uses S = 1. For finite inputs in binary32 range, the following **per-element absolute error bounds** use the S chosen in each column. Adjustment 1 prevents clipping for all five floating-point formats. The INT8 condition is given below.
-
-| Format | CLI | maxExp | Largest magnitude | a = 0 | a = 1 | Payload bytes | Same-format MAC bits |
-|---|---|---:|---:|---:|---:|---:|---:|
-| MXFP4 E2M1 | `e2m1` | 2 | 6 | < 2S | ≤ S/2 | 16 | 14 |
-| MXFP6 E2M3 | `e2m3` | 2 | 7.5 | < S/2 | ≤ S/8 | 24 | 18 |
-| MXFP6 E3M2 | `e3m2` | 4 | 28 | < 4S | ≤ S | 24 | 24 |
-| MXFP8 E4M3 | `e4m3` | 8 | 448 | < 64S | ≤ 8S | 32 | 42 |
-| MXFP8 E5M2 | `e5m2` | 15 | 57,344 | < 8,192S | ≤ 2,048S | 32 | 70 |
-| MXINT8 full | `int8` | 0 | 2 | < S/64 | ≤ S/128\* | 32 | 21 |
-| MXINT8 symmetric | `int8-symmetric` | 0 | 127/64 | < S/64 | ≤ S/128\* | 32 | 20 |
-
-\* Both INT8 profiles use one integer bit and maxExp = 0, consistent with [Microsoft’s INT8 parameters](https://github.com/microsoft/microxcaling/blob/main/mx/formats.py). The adjusted half-step guarantee requires M < 2¹²⁷. At or above that threshold the requested scale would overflow. We clamp it to byte 254. Both adjustments now coincide and the error remains strictly below S/64. For finite binary32 blocks, negative inputs in the full range always satisfy the half-step bound. See the [scale proof](Microscaling/INT8/Scale.lean) and [maximum finite input counterexamples](Microscaling/INT8/Overflow.lean).
-
-**Sharp INT8 error.** Write the inputs and step d in units of 2⁻¹⁴⁹. Let n = max(0, −min xᵢ), p = max(0, max xᵢ) and C = 128 or 127 for the negative capacity. Over the integer tick interval [−n, p] the least uniform absolute error bound is
-
-$$
-E = \max\{\min(\max(n,p),d/2),\ n-Cd,\ p-127d\}.
-$$
-
-[`worst_le_iff`](Microscaling/INT8/Sharp.lean) covers the entire interval. [`budget_attained`](Microscaling/INT8/Block.lean) constructs a block with both prescribed peaks reaching this bound. An individual block can have smaller errors in every lane.
-
-**Two choices and global optimality.** In `analyze`, `encode32` and `dot`, `best` minimizes SSE over both adjustments and all legal payloads, preferring a = 0 on a tie. The separate INT8 command `optimize` also considers the scale one exponent below the default and takes it only on strict improvement. [`global_optimal`](Microscaling/INT8/Optimize.lean) proves that checking at most three candidates suffices to find a minimum over **all 255 finite scales and every legal payload** for arbitrary integer ticks. A coarser grid cannot improve on adjustment 1. For a nonzero block, moving down two or more exponents costs more on the peak lane than the other lanes can save in total. [The proof](Microscaling/INT8/ScaleSearch.lean) includes both scale clamps.
-
-For example, `mx optimize int8 7 -128 1` encodes −1 and 1/128 exactly as bytes `[128,1]` at S = 1/2. In the symmetric range −1 is out of range at this scale, and the tie rule retains S = 1. `optimize_roundtrip` proves numeric round-trip equality for every representable block, even if the scale and bytes change.
-
-**Sharp floating-point error.** Let q be the nearest-even magnitude index for M and w(q) its scaled value. The maximum over the symmetric integer tick interval is the larger of |M − w(q)| and half the gap immediately before q, taken as zero at q = 0. [`worst_le_iff`](Microscaling/FP/Sharp.lean) proves this is the least uniform bound. [`budget_attained`](Microscaling/FP/Block.lean) constructs a block with the prescribed peak attaining it. The CLI uses this tighter bound for explicit format names.
-
-| Source | Main results |
-|---|---|
-| [Fields](Microscaling/Format.lean) · [finite codes](Microscaling/FP/Format.lean) | `element_code` agrees with the separate field decoder. `reserved_iff` excludes all and only FP8 infinities and NaNs from finite arithmetic. |
-| [Search](Microscaling/FP/Search.lean) · [rounding](Microscaling/FP/Rounding.lean) | Binary search, uniqueness of nearest-even magnitude, signed `rne` against every finite competitor, `roundtrip` and `round_clamp`. |
-| [Local error](Microscaling/FP/Error.lean) · [blocks](Microscaling/FP/Block.lean) | Half the actual adjacent spacing, exact clipping error, scale range and sharp block bound. `best_optimal` minimizes total squared error over **all finite payloads at the two candidate scales**, favoring a = 0 on a tie. |
-| [INT8 fields](Microscaling/INT8/Format.lean) · [rounding](Microscaling/INT8/Rounding.lean) · [packing](Microscaling/INT8/Packed.lean) | Byte round trips, signed nearest-even conversion, both saturation limits, packed round trips and exact validation conditions for both ranges. |
-| [32-bit shift](Microscaling/INT8/BitRound.lean) · [word conversion](Microscaling/INT8/Fields.lean) · [shared scale](Microscaling/INT8/FieldBlock.lean) | `scalarBits_eq` and `encodeBits_eq` relate field extraction and biased shifts to exact integer semantics. Neither 32-bit addition before shifting can overflow. The field encoder takes an adjustment as input. Choosing the adjustment uses exact SSE. |
-| [Binary32](Microscaling/FP/Binary32.lean) | Raw sign preservation including −0, finite range, special blocks and `serialized_dot_error` for accepted serialized inputs. |
-| [Layout](Microscaling/FP/Layout.lean) · [kernel](Microscaling/FP/Packed.lean) | A dense local layout with the first lane in the low bits. Four FP6 codes fill three bytes. Both directions of the byte round trip hold for all bit patterns. The finite kernel validates every lane and applies the scales once. |
-| [Matrix](Microscaling/Profile/Matrix.lean) · [fixed width](Microscaling/Profile/Accumulator.lean) · [serialization](Microscaling/Profile/Binary32.lean) | `exact_iff` proves necessary and sufficient MAC width. `packedMatmul_error` bounds each entry of (m × 32k) times (32k × n), with independent operand formats and per-block adjustments. `serialized_matmul_error` starts from accepted encodings of raw input words. |
-| [FP4 compatibility](Microscaling/FP/Compatibility.lean) | The general encoder agrees with the original seven-threshold implementation on codes, reconstructed values, total squared error and adjustment choice for all inputs. |
-
-The dot bound sums |x|eᵧ + |y|eₓ + eₓeᵧ over lanes, using the two sharp block budgets. The matrix bound adds these over blocks. These MX dot and matrix theorems apply scales and final block sums exactly. The separate GGML model includes binary32 rounding during reduction. The proofs cover Lean definitions and leave compiled code and hardware conformance open.
 
 ## Command reference
 

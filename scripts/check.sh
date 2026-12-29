@@ -9,3 +9,4 @@ python3 tests/reference.py
 python3 tests/floating.py
 python3 tests/binary32.py
 python3 tests/int8.py
+python3 tests/ggml.py

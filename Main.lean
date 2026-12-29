@@ -5,16 +5,19 @@ open MX
 open Lean (Json toJson)
 
 private def usage : String :=
-  "mx demo [e5m2|int8]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
+  "mx demo [e5m2|int8|ggml]\nmx batch\nmx widths\nmx table FORMAT SCALE_BYTE [symmetric]\n" ++
   "mx round FORMAT SCALE_BYTE {sat|nonsat} {SHIFT|f32} N...\nmx encode32 FORMAT WORD...\n" ++
   "mx optimize {int8|int8-symmetric} SHIFT N...\n" ++
   "mx analyze [FORMAT] SHIFT N...\nmx dot [LEFT [RIGHT]] SHIFT X1 ... X32 Y1 ... Y32\n" ++
   "mx packed-dot LEFT RIGHT SCALE_X SCALE_Y X_BYTES... Y_BYTES...\n" ++
+  "mx ggml-dot {split|fused} MXHEX Q8HEX [MXHEX Q8HEX ...]\n" ++
+  "mx ggml-check {split|fused} MXHEX Q8HEX WORD [MXHEX Q8HEX WORD ...]\n" ++
   "Use e2m1, e2m3, e3m2, e4m3, e5m2, int8 (full), or int8-symmetric.\n" ++
   "N, X, Y are integer numerators over 2^SHIFT, SHIFT = 0..149. Analyze zero-pads 1..32 inputs.\n" ++
-  "FP8 and INT8 round also accept nan, inf, -inf. Only FP8 supports nonsat. Bytes are decimal.\n" ++
-  "Use eight hex digits per binary32 word with f32 or encode32.\n" ++
-  "Batch accepts round, encode32, analyze, optimize, dot and packed-dot, one command per input line."
+  "FP8 and INT8 round also accept nan, inf, -inf. Only FP8 supports nonsat.\n" ++
+  "Use decimal byte lists for packed-dot. MXHEX and Q8HEX take 34 and 68 hex digits respectively.\n" ++
+  "Use eight hex digits per binary32 word with f32, encode32 or ggml-check.\n" ++
+  "Batch accepts round, encode32, analyze, optimize, dot, packed-dot, ggml-dot and ggml-check, one command per input line."
 
 private def profile? : String → Option Profile
   | "e2m1" => some (.fp .e2m1)
@@ -161,6 +164,83 @@ private def packedReport (a b : Profile) (sx sy : String) (data : List String) :
     ("coefficient_sum", toJson (toString (Profile.mac a b w forward.lanes x y).toInt)),
     ("dot_ticks2", toJson (toString (Profile.fixedDot forward a b x y)))]
 
+private def ggmlPolicy? : String → Option GGML.Policy
+  | "split" => some .split
+  | "fused" => some .fused
+  | _ => none
+
+private def hexBytes? (raw : String) (bytes : Nat) : Option (List Byte) := do
+  guard (raw.length == bytes * 2 && raw.toList.all Char.isHexDigit)
+  let ds := raw.toLower.toList.map fun c =>
+    if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10
+  (List.range bytes).mapM fun i => do
+    let n := (← ds[2*i]?) * 16 + (← ds[2*i+1]?)
+    if h : n < 256 then some ⟨n, h⟩ else none
+
+private def ggmlPair? (x y : String) : Option GGML.Pair := do
+  let buf := ((← hexBytes? x 17) ++ (← hexBytes? y 34)).toArray
+  if h : buf.size = 51 then
+    GGML.parse? (fun i => buf[i.val]'(h.symm ▸ i.isLt))
+  else none
+
+private def bitsHex (w : FP.Binary32.Word) : String :=
+  String.ofList ((List.range 8).reverse.map fun i =>
+    let nibble := w.val / 16^i % 16
+    Char.ofNat (if nibble < 10 then '0'.toNat + nibble else 'a'.toNat + nibble - 10))
+
+private def overflowJson (index : Nat) (s : GGML.Stage) : Json :=
+  let stage := match s with
+    | .scale => "scale"
+    | .product => "product"
+    | .accumulation => "accumulation"
+  Json.mkObj [("valid", toJson false), ("index", toJson index),
+    ("reason", toJson "overflow"), ("stage", toJson stage)]
+
+private def ggmlSuccess (ps : List GGML.Pair) (z : GGML.State) : Json :=
+  let ideal := GGML.ideal ps
+  Json.mkObj [("valid", toJson true), ("blocks", toJson ps.length),
+    ("word", toJson (bitsHex z.total.word)), ("unit_exponent", toJson (-152 : Int)),
+    ("ideal", toJson (toString ideal)), ("rounded", toJson (toString z.total.value)),
+    ("abs_error", toJson (toString (ideal - z.total.value).natAbs)),
+    ("bound", toJson (toString z.bound))]
+
+private def ggmlReport (policy : GGML.Policy) (ps : List GGML.Pair) : Json :=
+  match GGML.run policy ps with
+  | .ok z => ggmlSuccess ps z
+  | .error d => overflowJson d.index d.stage
+
+private def ggmlDot? (policy : GGML.Policy) (args : List String) : Option Json := do
+  guard (!args.isEmpty && args.length % 2 == 0)
+  let buf := args.toArray
+  let ps ← (List.range (args.length / 2)).mapM fun i => do
+    ggmlPair? (← buf[2*i]?) (← buf[2*i+1]?)
+  return ggmlReport policy ps
+
+private def ggmlCheck? (policy : GGML.Policy) (args : List String) : Option Json := do
+  guard (!args.isEmpty && args.length % 3 == 0)
+  let buf := args.toArray
+  let xs ← (List.range (args.length / 3)).mapM fun i => do
+    let p ← ggmlPair? (← buf[3*i]?) (← buf[3*i+1]?)
+    let w ← word? (← buf[3*i+2]?)
+    return GGML.Observation.mk p w
+  match GGML.check policy xs with
+  | .ok z => return ggmlSuccess (xs.map GGML.Observation.pair) z
+  | .error d =>
+    match d.problem with
+    | .overflow s => return overflowJson d.index s
+    | .mismatch expected observed =>
+      return Json.mkObj [("valid", toJson false), ("index", toJson d.index),
+        ("reason", toJson "mismatch"), ("expected", toJson (bitsHex expected)),
+        ("observed", toJson (bitsHex observed))]
+
+open GGML.Examples in
+private def demoGGML : IO Unit := do
+  for (label, ps) in [("Cancellation", cancellation), ("Contraction", contraction),
+      ("Half a subnormal", tiny), ("Overflow avoided by fusion", rescue)] do
+    IO.println label
+    for (name, mode) in [("Split", GGML.Policy.split), ("Fused", GGML.Policy.fused)] do
+      IO.println s!"  {name} {(ggmlReport mode ps).compress}"
+
 private def demo : IO Unit := do
   IO.println "One 7.5, n copies of 0.5, then zeros. The probe reads lane 0."
   IO.println "n\tadj\tS\tSSE (quarters)\tdot\tbest SSE"
@@ -252,6 +332,8 @@ private def jsonCommand? (args : List String) : Option Json := do
     let y ← parseBlock d (nums.drop 32)
     let a := left.getD (.fp .e2m1)
     return dotReport a (right.getD a) x y left.isNone
+  | "ggml-dot" :: mode :: data => ggmlDot? (← ggmlPolicy? mode) data
+  | "ggml-check" :: mode :: data => ggmlCheck? (← ggmlPolicy? mode) data
   | "packed-dot" :: left :: right :: sx :: sy :: data =>
     packedReport (← profile? left) (← profile? right) sx sy data
   | _ => none
@@ -278,6 +360,7 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | [] | ["demo"] => demo
   | ["demo", "e5m2"] => demo8
+  | ["demo", "ggml"] => demoGGML
   | ["demo", "int8"] => demoInt8
   | ["widths"] => widths
   | ["--help"] => IO.println usage

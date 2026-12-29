@@ -1,8 +1,18 @@
 # lean-microscaling
 
-[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [Checks](scripts/check.sh)
+[中文说明](README.zh-CN.md) · [OCP MX 1.1](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [Floating-point proofs](Microscaling/FP/) · [Mixed arithmetic](Microscaling/Profile/) · [GGML CPU replay](Microscaling/GGML/README.md) · [Checks](scripts/check.sh)
 
 Lean 4 proofs for **MXFP4, both MXFP6 formats, both MXFP8 formats and both MXINT8 ranges**, from binary32 input words to packed blocks and mixed-format matrix multiplication. All seven profiles share one UE8M0 scale per 32 elements. The Lean package has no external dependencies.
+
+## Where does a real MXFP4 kernel round?
+
+The [GGML replay model](Microscaling/GGML/README.md) takes the raw MXFP4 weights and Q8_0 activations used by llama.cpp’s generic CPU dot product. A two-block example ends in binary32 word `4684fb36` with separate multiplication and addition, or `4684fb37` with fused multiply-add. Lean proves the difference and bounds the rounding error at each accepted block boundary. The [C replay test](tests/ggml_upstream.py) checks the unmodified generic loop with contraction disabled and a separate explicit FMA variant.
+
+```sh
+lake build
+.lake/build/bin/mx demo ggml
+.lake/build/bin/mx batch < examples/ggml.batch
+```
 
 ## What does one extra negative code change?
 
@@ -98,11 +108,11 @@ For example, `mx optimize int8 7 -128 1` encodes −1 and 1/128 exactly as bytes
 | [Matrix](Microscaling/Profile/Matrix.lean) · [fixed width](Microscaling/Profile/Accumulator.lean) · [serialization](Microscaling/Profile/Binary32.lean) | `exact_iff` proves necessary and sufficient MAC width. `packedMatmul_error` bounds each entry of (m × 32k) times (32k × n), with independent operand formats and per-block adjustments. `serialized_matmul_error` starts from accepted encodings of raw input words. |
 | [FP4 compatibility](Microscaling/FP/Compatibility.lean) | The general encoder agrees with the original seven-threshold implementation on codes, reconstructed values, total squared error and adjustment choice for all inputs. |
 
-The dot bound sums |x|eᵧ + |y|eₓ + eₓeᵧ over lanes, using the two sharp block budgets. The matrix bound adds these over blocks. Scales and final block sums are applied exactly. No final binary32 rounding, compiled-machine-code correctness or vendor hardware conformance is assumed or proved.
+The dot bound sums |x|eᵧ + |y|eₓ + eₓeᵧ over lanes, using the two sharp block budgets. The matrix bound adds these over blocks. These MX dot and matrix theorems apply scales and final block sums exactly. The separate GGML model includes binary32 rounding during reduction. The proofs cover Lean definitions and leave compiled code and hardware conformance open.
 
 ## Command reference
 
-One tick is 2⁻¹⁴⁹. Dots and squared errors use 2⁻²⁹⁸. JSON tick counts are decimal strings. `SHIFT` means integer numerators divided by 2^SHIFT (0–149). The numeric block commands accept magnitudes through the largest finite binary32 value. Input words are eight hexadecimal digits, optionally prefixed by `0x`. Bytes are decimal.
+One tick is 2⁻¹⁴⁹. Dots and squared errors use 2⁻²⁹⁸. JSON tick counts are decimal strings. `SHIFT` means integer numerators divided by 2^SHIFT (0–149). The numeric block commands accept magnitudes through the largest finite binary32 value. Input words are eight hexadecimal digits, optionally prefixed by `0x`. Byte lists are decimal. GGML commands use hexadecimal block strings and units of 2⁻¹⁵².
 
 | Command after `mx` | Result |
 |---|---|
@@ -112,9 +122,11 @@ One tick is 2⁻¹⁴⁹. Dots and squared errors use 2⁻²⁹⁸. JSON tick co
 | `round FORMAT BYTE MODE SHIFT N...` | Fixed-scale scalar conversion. `sat` for all formats, `nonsat` for FP8. Replace SHIFT with `f32` for raw words. In numeric mode FP8 and INT8 also accept `nan`, `inf` and `-inf`. |
 | `dot [LEFT [RIGHT]] SHIFT X... Y...` | Exactly 32 inputs per operand, one common shift. A single format applies to both sides. Report exact dot, fixed-width packed dot and bound. |
 | `packed-dot LEFT RIGHT SX SY BX... BY...` | Read each scale and its exact payload length from the format table. Reject scale 255, nonfinite lanes and byte 128 in symmetric INT8. Report integer sum, MAC width and dot. |
+| `ggml-dot POLICY MXHEX Q8HEX ...` | Reduce one or more pairs of 17-byte MXFP4 and 34-byte Q8_0 blocks with `split` or `fused` arithmetic. Return the binary32 word, exact dot, error and bound, or the first overflow. |
+| `ggml-check POLICY MXHEX Q8HEX WORD ...` | Compare each accumulator word with the corresponding replayed prefix. Report the first mismatch or overflow. |
 | `table FORMAT BYTE [symmetric]` | CSV decode table for any scale byte. `table int8 BYTE symmetric` is equivalent to `table int8-symmetric BYTE`. |
-| `batch` | Read the six JSON commands above `table`, one space-separated command per line. Invalid lines produce `null` and set exit 2. Standalone errors exit 2. |
-| `demo`, `demo e5m2`, `demo int8`, `widths` | Run the FP4, FP8 and INT8 examples, or print the complete width matrix. |
+| `batch` | Read the eight JSON commands above `table`, one space-separated command per line. Invalid lines produce `null` and set exit 2. Standalone errors exit 2. |
+| `demo`, `demo e5m2`, `demo int8`, `demo ggml`, `widths` | Run the FP4, FP8, INT8 and GGML examples, or print the complete width matrix. |
 
 Omitting the format in `analyze` or `dot` preserves the original FP4 output including its scale-only bound. Numeric zero is canonicalized to +0. `f32` and `encode32` preserve the negative-zero bit for floating-point profiles. INT8 encodes both zeros as 0. `int8-full` and `int8-asymmetric` are aliases of `int8`.
 
@@ -132,7 +144,9 @@ For [the FP4 example](Microscaling/Examples.lean), put 7.5 in lane 0, then n cop
 
 The offline suite builds with warnings as errors, audits library axioms and replays modules with `leanchecker`. Independent [field](tests/reference.py), [grid](tests/floating.py) and [binary32](tests/binary32.py) oracles use the Python standard library. The floating-point suite exercises **1,174,785 scalar probes** at all 255 finite scales, including every midpoint and a tick on either side, and checks 1,287 witnesses attaining the sharp error bound. [INT8 checks](tests/int8.py) add 526,320 scalar probes, 2,052 attained one-sided bounds, 1,670 blocks and 602 comparisons against exhaustive search over 255 scales. The direct field tests add 103,712 INT8 conversions and 526 exponent-edge blocks.
 
-CI also runs the [optional NumPy comparison](tests/ml_dtypes_check.py) with [pinned versions](requirements-interop.txt). Use Python 3.13 in a virtual environment.
+The [offline GGML check](tests/ggml.py) compares 3,304 reductions and prefix traces against an independent integer oracle. The [optional upstream test](Microscaling/GGML/README.md#compare-with-llamacpp) checks the same cases against C.
+
+The manual GitHub Actions workflow also runs the [optional NumPy comparison](tests/ml_dtypes_check.py) with [pinned versions](requirements-interop.txt). Use Python 3.13 in a virtual environment.
 
 ```sh
 python -m pip install --only-binary=:all: -r requirements-interop.txt

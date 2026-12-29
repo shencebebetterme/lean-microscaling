@@ -1,8 +1,18 @@
 # lean-microscaling
 
-[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [验证脚本](scripts/check.sh)
+[English](README.md) · [OCP MX 1.1 规范](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) · [MXINT8](Microscaling/INT8/) · [浮点格式](Microscaling/FP/) · [混合运算](Microscaling/Profile/) · [GGML 内核复算](Microscaling/GGML/README.zh-CN.md) · [验证脚本](scripts/check.sh)
 
 用 Lean 4 验证 **MXFP4、两种 MXFP6、两种 MXFP8 和两种 MXINT8 编码范围**。从 Float32 原始位模式出发，证明覆盖舍入、共享尺度、打包、定宽点积和混合格式矩阵乘法。每 32 个元素共享一个 UE8M0 尺度。Lean 库没有外部依赖。
+
+## MXFP4 推理内核在哪一步舍入？
+
+[GGML 复算模型](Microscaling/GGML/README.zh-CN.md)直接读取 llama.cpp 通用 CPU 点积的 MXFP4 权重块和 Q8_0 激活块。有一组两块输入，分开执行乘法和加法得到 Float32 位模式 `4684fb36`，融合乘加得到 `4684fb37`。Lean 证明了这个差异，并为每个通过检查的块前缀给出舍入误差上界。[C 对照测试](tests/ggml_upstream.py)分别运行禁止自动融合的原版通用循环和显式调用 FMA 的改写版。
+
+```sh
+lake build
+.lake/build/bin/mx demo ggml
+.lake/build/bin/mx batch < examples/ggml.batch
+```
 
 ## MXINT8 多一个负数编码，会改变什么？
 
@@ -98,11 +108,11 @@ $$
 | [矩阵](Microscaling/Profile/Matrix.lean) · [定宽乘加](Microscaling/Profile/Accumulator.lean) · [序列化](Microscaling/Profile/Binary32.lean) | `exact_iff` 给出乘加位宽的充要条件。`packedMatmul_error` 给出 (m × 32k) 与 (32k × n) 矩阵乘积的逐项误差界，左右格式和分块策略可独立选择。`serialized_matmul_error` 从成功校验的原始字编码一路证明到矩阵输出。 |
 | [FP4 兼容性](Microscaling/FP/Compatibility.lean) | 对任意输入，通用算法与旧版七个分界点算法得到相同的编码、重构值、总平方误差和调整量。 |
 
-点积误差界对各位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和，其中 eₓ、eᵧ 是两块各自的逐元素误差界。矩阵定理再对各块求和。点积和矩阵界是保守上界。最终尺度乘法及块间求和使用精确整数，未计入转回 Float32 的舍入误差。证明覆盖 Lean 函数，尚未验证编译后的机器码或特定厂商硬件。
+点积误差界对各位置的 |x|eᵧ + |y|eₓ + eₓeᵧ 求和，其中 eₓ、eᵧ 是两块各自的逐元素误差界。矩阵定理再对各块求和。点积和矩阵界是保守上界。这些 MX 定理对尺度乘法和块间求和使用精确整数。单独的 GGML 模型还计入了 Float32 归约过程的舍入误差。证明覆盖 Lean 函数，尚未验证编译后的机器码或特定厂商硬件。
 
 ## 命令速查
 
-一个 tick 等于 2⁻¹⁴⁹。点积和平方误差的单位为 2⁻²⁹⁸。JSON 中的大整数以十进制字符串表示。`SHIFT` 表示把输入整数除以 2^SHIFT，取值 0 到 149。数值块命令允许的幅度上限为 Float32 最大有限值。Float32 原始字用八位十六进制表示，可加 `0x` 前缀。字节参数使用十进制。
+一个 tick 等于 2⁻¹⁴⁹。点积和平方误差的单位为 2⁻²⁹⁸。JSON 中的大整数以十进制字符串表示。`SHIFT` 表示把输入整数除以 2^SHIFT，取值 0 到 149。数值块命令允许的幅度上限为 Float32 最大有限值。Float32 原始字用八位十六进制表示，可加 `0x` 前缀。字节列表使用十进制。GGML 命令用十六进制字符串输入整块数据，数值单位为 2⁻¹⁵²。
 
 | `mx` 后的命令 | 作用 |
 |---|---|
@@ -112,9 +122,11 @@ $$
 | `round FORMAT BYTE MODE SHIFT N...` | 固定尺度的标量转换。全部格式支持 `sat`，FP8 另支持 `nonsat`。用 `f32` 替代 SHIFT 即可输入原始字。FP8 和 INT8 数值模式还支持 `nan`、`inf` 和 `-inf`。 |
 | `dot [LEFT [RIGHT]] SHIFT X... Y...` | 左右各 32 项，共用 SHIFT。只写一种格式时两边均采用该格式。输出精确点积、打包后的定宽点积及误差界。 |
 | `packed-dot LEFT RIGHT SX SY BX... BY...` | 分别给出尺度和上表规定长度的字节序列。拒绝尺度 255、非有限元素和对称范围的字节 128。返回系数和、位宽和点积。 |
+| `ggml-dot POLICY MXHEX Q8HEX ...` | 用 `split` 或 `fused` 对一组或多组 17 字节 MXFP4 和 34 字节 Q8_0 块求点积。返回 Float32 位模式、精确点积、误差及上界，或首个溢出位置。 |
+| `ggml-check POLICY MXHEX Q8HEX WORD ...` | 逐块核对累加结果的位模式，报告首次不一致或溢出。 |
 | `table FORMAT BYTE [symmetric]` | 按指定尺度字节生成 CSV 解码表。`table int8 BYTE symmetric` 与 `table int8-symmetric BYTE` 等价。 |
-| `batch` | 逐行接收上述前六种 JSON 命令，参数用空格分隔。非法行输出 `null`，最后返回退出码 2。单条命令参数非法时也返回 2。 |
-| `demo`、`demo e5m2`、`demo int8`、`widths` | 运行 FP4、FP8 或 INT8 例子，或输出完整的乘加位宽表。 |
+| `batch` | 逐行接收上述前八种 JSON 命令，参数用空格分隔。非法行输出 `null`，最后返回退出码 2。单条命令参数非法时也返回 2。 |
+| `demo`、`demo e5m2`、`demo int8`、`demo ggml`、`widths` | 运行 FP4、FP8、INT8 或 GGML 例子，或输出完整的乘加位宽表。 |
 
 省略 `analyze` 或 `dot` 的格式名时保留原 FP4 输出和仅依赖尺度的误差界。整数输入中的零统一为正零。`f32` 和 `encode32` 在浮点格式中保留负零，MXINT8 的两个输入零都编码为 0。`int8-full` 和 `int8-asymmetric` 是 `int8` 的别名。
 
@@ -132,7 +144,9 @@ $$
 
 离线检查将构建警告视为错误，审查库声明的公理依赖，并通过 `leanchecker` 复核。独立的[字段](tests/reference.py)、[数值表](tests/floating.py)和 [Float32](tests/binary32.py) 检查只需 Python 标准库。数值表检查在 255 个有限尺度上运行 **1,174,785 个标量样例**，覆盖每个相邻中点及其两侧各一个 tick，并验证 1,287 个达到精确误差界的例子。[INT8 检查](tests/int8.py)另覆盖 526,320 个标量样例、2,052 个单侧误差界见证、1,670 个块，以及 602 个逐一穷举 255 种尺度的最优解对照。原始字段测试还包含 103,712 次 INT8 转换和 526 个指数边界块。
 
-CI 还使用[固定版本](requirements-interop.txt)运行[可选的 NumPy 对照](tests/ml_dtypes_check.py)。本地可以在 Python 3.13 虚拟环境中运行。
+[GGML 离线检查](tests/ggml.py)用独立的整数算法核对 3,304 组点积及逐块轨迹。[可选的上游测试](Microscaling/GGML/README.zh-CN.md)再用 C 实现核对相同输入。
+
+手动触发的 GitHub Actions 工作流还使用[固定版本](requirements-interop.txt)运行[可选的 NumPy 对照](tests/ml_dtypes_check.py)。本地可以在 Python 3.13 虚拟环境中运行。
 
 ```sh
 python -m pip install --only-binary=:all: -r requirements-interop.txt

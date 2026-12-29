@@ -56,12 +56,12 @@ end Kind
 
 /-- `r` is the number of mantissa patterns. The first r entries include
 zero and the subnormal numbers. Crossing a binade doubles the spacing. -/
-private def grid (r i : Nat) : Nat :=
+def grid (r i : Nat) : Nat :=
   let e := i / r
   let m := i % r
   (if e = 0 then m else r + m) * 2 ^ (e - 1)
 
-private theorem grid_strict {r i j : Nat} (hr : 0 < r) (h : i < j) :
+theorem grid_strict {r i j : Nat} (hr : 0 < r) (h : i < j) :
     grid r i < grid r j := by
   unfold grid
   dsimp only

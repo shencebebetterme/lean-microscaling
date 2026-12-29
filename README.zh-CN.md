@@ -14,6 +14,25 @@ lake build
 .lake/build/bin/mx batch < examples/ggml.batch
 ```
 
+### 最终字一致时也可能漏掉前缀错误
+
+[六块 CPU 记录](examples/ggml-cpu.json)与[显式 FMA 记录](examples/ggml-fma.json)的
+最终字都是 `4684dc70`，但第二块累加字相差一位。用分步乘加策略复算 FMA 记录时，
+[检查在下标 1 失败](examples/ggml-bad-prefix.json)。证书既证明这一处不一致，
+也给出只核对最终字会漏报的反例。
+
+```sh
+python3 scripts/ggml_trace.py examples/ggml-cpu.json
+python3 scripts/ggml_trace.py examples/ggml-bad-prefix.json  # 预期退出码 1
+python3 scripts/ggml_trace.py --emit-lean examples/ggml-cpu.json > /tmp/MX.lean
+python3 scripts/ggml_trace.py --verify /tmp/MX.lean examples/ggml-cpu.json
+```
+
+执行 `lake build` 后，[文件检查器](scripts/ggml_trace.py)只依赖 Python 3.10+ 标准库。
+检查与复验返回 0 表示通过，1 表示不匹配或溢出，2 表示输入、证书或复验错误。
+两种结论的证书成功生成均返回 0。复验核对原始文件的 SHA-256 和全部重新生成的证明，
+不会执行传入的源码。详见[格式、规模与证明范围](Microscaling/GGML/README.zh-CN.md#复验采集记录)。
+
 ## MXINT8 多一个负数编码，会改变什么？
 
 [OCP MX 1.1 §5.3.4](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) 规定使用二进制补码，隐含 6 个小数位，允许为保持对称而停用最负编码。令整数系数为 z，重构值为 zS/64，步长 d = S/64。两种范围的零点均为 0。
@@ -144,7 +163,7 @@ $$
 
 离线检查将构建警告视为错误，审查库声明的公理依赖，并通过 `leanchecker` 复核。独立的[字段](tests/reference.py)、[数值表](tests/floating.py)和 [Float32](tests/binary32.py) 检查只需 Python 标准库。数值表检查在 255 个有限尺度上运行 **1,174,785 个标量样例**，覆盖每个相邻中点及其两侧各一个 tick，并验证 1,287 个达到精确误差界的例子。[INT8 检查](tests/int8.py)另覆盖 526,320 个标量样例、2,052 个单侧误差界见证、1,670 个块，以及 602 个逐一穷举 255 种尺度的最优解对照。原始字段测试还包含 103,712 次 INT8 转换和 526 个指数边界块。
 
-[GGML 离线检查](tests/ggml.py)用独立的整数算法核对 3,304 组点积及逐块轨迹。[可选的上游测试](Microscaling/GGML/README.zh-CN.md)再用 C 实现核对相同输入。
+[GGML 离线检查](tests/ggml.py)用独立的整数算法核对 3,304 组点积及逐块轨迹。[证书测试](tests/ggml_replay.py)复验两种舍入策略、三个溢出阶段及中间前缀不匹配的案例，并拒绝过期或修改过的证书。[可选的上游测试](Microscaling/GGML/README.zh-CN.md)再用 C 实现核对相同输入。
 
 手动触发的 GitHub Actions 工作流还使用[固定版本](requirements-interop.txt)运行[可选的 NumPy 对照](tests/ml_dtypes_check.py)。本地可以在 Python 3.13 虚拟环境中运行。
 

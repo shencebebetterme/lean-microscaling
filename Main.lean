@@ -196,17 +196,15 @@ private def overflowJson (index : Nat) (s : GGML.Stage) : Json :=
   Json.mkObj [("valid", toJson false), ("index", toJson index),
     ("reason", toJson "overflow"), ("stage", toJson stage)]
 
-private def ggmlSuccess (ps : List GGML.Pair) (z : GGML.State) : Json :=
-  let ideal := GGML.ideal ps
-  Json.mkObj [("valid", toJson true), ("blocks", toJson ps.length),
-    ("word", toJson (bitsHex z.total.word)), ("unit_exponent", toJson (-152 : Int)),
-    ("ideal", toJson (toString ideal)), ("rounded", toJson (toString z.total.value)),
-    ("abs_error", toJson (toString (ideal - z.total.value).natAbs)),
-    ("bound", toJson (toString z.bound))]
+private def ggmlSuccess (r : GGML.Summary) : Json :=
+  Json.mkObj [("valid", toJson true), ("blocks", toJson r.blocks),
+    ("word", toJson (bitsHex r.word)), ("unit_exponent", toJson (-152 : Int)),
+    ("ideal", toJson (toString r.ideal)), ("rounded", toJson (toString r.rounded)),
+    ("abs_error", toJson (toString r.absError)), ("bound", toJson (toString r.bound))]
 
 private def ggmlReport (policy : GGML.Policy) (ps : List GGML.Pair) : Json :=
   match GGML.run policy ps with
-  | .ok z => ggmlSuccess ps z
+  | .ok z => ggmlSuccess (GGML.summary ps z)
   | .error d => overflowJson d.index d.stage
 
 private def ggmlDot? (policy : GGML.Policy) (args : List String) : Option Json := do
@@ -219,13 +217,15 @@ private def ggmlDot? (policy : GGML.Policy) (args : List String) : Option Json :
 private def ggmlCheck? (policy : GGML.Policy) (args : List String) : Option Json := do
   guard (!args.isEmpty && args.length % 3 == 0)
   let buf := args.toArray
-  let xs ← (List.range (args.length / 3)).mapM fun i => do
-    let p ← ggmlPair? (← buf[3*i]?) (← buf[3*i+1]?)
+  let blocks ← (List.range (args.length / 3)).mapM fun i => do
+    let mx ← hexBytes? (← buf[3*i]?) 17
+    let q8 ← hexBytes? (← buf[3*i+1]?) 34
     let w ← word? (← buf[3*i+2]?)
-    return GGML.Observation.mk p w
-  match GGML.check policy xs with
-  | .ok z => return ggmlSuccess (xs.map GGML.Observation.pair) z
-  | .error d =>
+    return GGML.Packet.mk (mx.map Fin.val) (q8.map Fin.val) w.val
+  match (GGML.Capture.mk policy (32 * blocks.length) blocks).replay with
+  | .malformed => none
+  | .accepted r => return ggmlSuccess r
+  | .rejected d =>
     match d.problem with
     | .overflow s => return overflowJson d.index s
     | .mismatch expected observed =>

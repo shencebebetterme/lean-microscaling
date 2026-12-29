@@ -14,6 +14,30 @@ lake build
 .lake/build/bin/mx batch < examples/ggml.batch
 ```
 
+### A final-word check can miss a wrong prefix
+
+The [six-block CPU trace](examples/ggml-cpu.json) and [explicit FMA
+trace](examples/ggml-fma.json) both end at `4684dc70`. Their second
+accumulators differ by one bit. Replaying the FMA words under the split
+policy [fails at index 1](examples/ggml-bad-prefix.json). The certificate
+proves this mismatch and gives a counterexample to checking only the final
+word.
+
+```sh
+python3 scripts/ggml_trace.py examples/ggml-cpu.json
+python3 scripts/ggml_trace.py examples/ggml-bad-prefix.json  # expected exit 1
+python3 scripts/ggml_trace.py --emit-lean examples/ggml-cpu.json > /tmp/MX.lean
+python3 scripts/ggml_trace.py --verify /tmp/MX.lean examples/ggml-cpu.json
+```
+
+After `lake build`, the [file CLI](scripts/ggml_trace.py) needs only Python
+3.10+ and its standard library. Check and verify return 0 for acceptance,
+1 for a mismatch or overflow, and 2 for input, certificate or replay errors.
+Emission succeeds with exit 0 for either verdict. Verification checks the
+original file's SHA-256 and the full regenerated proof. It never executes the
+provided source. [Format, limits and proof boundary](Microscaling/GGML/README.md#verify-a-captured-run)
+cover the exact serialized bytes, observed words and per-prefix bounds.
+
 ## What does one extra negative code change?
 
 [OCP MX 1.1 §5.3.4](https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/) specifies two’s complement with six fractional bits and permits leaving the most negative code unused. With integer coefficient z and shared scale S, the reconstructed value is zS/64. Both ranges have zero point 0 and step d = S/64.
@@ -144,7 +168,7 @@ For [the FP4 example](Microscaling/Examples.lean), put 7.5 in lane 0, then n cop
 
 The offline suite builds with warnings as errors, audits library axioms and replays modules with `leanchecker`. Independent [field](tests/reference.py), [grid](tests/floating.py) and [binary32](tests/binary32.py) oracles use the Python standard library. The floating-point suite exercises **1,174,785 scalar probes** at all 255 finite scales, including every midpoint and a tick on either side, and checks 1,287 witnesses attaining the sharp error bound. [INT8 checks](tests/int8.py) add 526,320 scalar probes, 2,052 attained one-sided bounds, 1,670 blocks and 602 comparisons against exhaustive search over 255 scales. The direct field tests add 103,712 INT8 conversions and 526 exponent-edge blocks.
 
-The [offline GGML check](tests/ggml.py) compares 3,304 reductions and prefix traces against an independent integer oracle. The [optional upstream test](Microscaling/GGML/README.md#compare-with-llamacpp) checks the same cases against C.
+The [offline GGML check](tests/ggml.py) compares 3,304 reductions and prefix traces against an independent integer oracle. The [certificate tests](tests/ggml_replay.py) replay both policies, all three overflow stages and the hidden prefix mismatch, and reject stale or modified proofs. The [optional upstream test](Microscaling/GGML/README.md#compare-with-llamacpp) checks the same cases against C.
 
 The manual GitHub Actions workflow also runs the [optional NumPy comparison](tests/ml_dtypes_check.py) with [pinned versions](requirements-interop.txt). Use Python 3.13 in a virtual environment.
 

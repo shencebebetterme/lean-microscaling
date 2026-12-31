@@ -2,7 +2,7 @@
 
 从 OCP MX 的块共享尺度出发，逐步核对打包、点积和舍入。
 
-[English](README.md) · [双重舍入](Microscaling/Narrow/README.zh-CN.md) · [命令速查](#命令速查) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+[English](README.md) · [双重舍入](Microscaling/Narrow/README.zh-CN.md) · [命令速查](#命令速查) · [Hexagon 论文](https://hexagonmath.org/2612.12386v1) · [BibTeX](#引用) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 > **只改一个输入的符号位，最接近精确点积的 FP16 编码就从 `3c02` 变成了 `3c01`。NumPy 两次都返回 `3c02`。**
 
@@ -214,3 +214,23 @@ python tests/ml_dtypes_check.py
 尺度为 1 的 328,198 次浮点转换中，所有非 NaN 输出均与 `ml_dtypes` 逐位一致。E4M3 有 15,384 次、E5M2 有 127 次双方均为 NaN 但位模式不同。测试单列这些差异。对照采用 FP8 NONSAT 及 FP4/6 SAT，排除了规范允许由实现自行处理的 FP4/6 标量 NaN 输入。
 
 两种 INT8 范围共 132,102 次标量转换与 NumPy 先 `rint`、再 `clip`、最后转 `int8` 的结果逐字节一致。块级对照独立计算两个候选尺度，在 FP8 类型转换前做饱和截断，核对 546 个 Float32 块的最优尺度和全部元素编码。脚本再把打包字节交给 `packed-dot`，用独立重构值的精确点积核对全部 49 种组合的 3,822 个结果。
+
+## 引用
+
+Ce Shen，[《Exact Scale Selection for MXINT8 with lean-microscaling》](https://hexagonmath.org/2612.12386v1)，Hexagon，2026 年。
+
+[PDF](https://hexagonmath.org/pdf/2612.12386v1) · [下载 BibTeX](https://hexagonmath.org/api/bibtex/2612.12386v1)
+
+```bibtex
+@misc{hexagon:2612.12386v1,
+  title={{Exact Scale Selection for MXINT8 with lean-microscaling}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12386v1},
+  howpublished={Hexagon preprint hexagon:2612.12386v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12386v1}
+}
+```

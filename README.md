@@ -2,7 +2,7 @@
 
 Trace OCP MX formats from a block’s shared scale through packing, dot products and rounding.
 
-[中文说明](README.zh-CN.md) · [Double rounding](Microscaling/Narrow/README.md) · [Command reference](#command-reference) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+[中文说明](README.zh-CN.md) · [Double rounding](Microscaling/Narrow/README.md) · [Command reference](#command-reference) · [Hexagon paper](https://hexagonmath.org/2612.12386v1) · [BibTeX](#citation) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 > **Flipping one input sign bit moved the nearest FP16 result from `3c02` to `3c01`. NumPy returned `3c02` both times.**
 
@@ -219,3 +219,23 @@ python tests/ml_dtypes_check.py
 Across 328,198 floating-point scalar conversions at scale 1, every non-NaN output matched `ml_dtypes` bit for bit. For 15,384 E4M3 and 127 E5M2 cases both outputs were NaNs with different bits. The comparison checks FP8 NaN class and reports those byte differences separately. It uses FP8 NONSAT and FP4/6 SAT, excluding FP4/6 NaN inputs whose scalar conversion is implementation-defined.
 
 All 132,102 INT8 scalar conversions agree byte for byte with NumPy `rint`, `clip` and an `int8` cast. The block-level check independently selects both candidate scales using NumPy, clips before casting to FP8, and compares the winning scale and every code on 546 binary32 blocks. It feeds the encoded bytes back into `packed-dot` and checks 3,822 results across all 49 profile pairs against exact dots of the independently reconstructed values.
+
+## Citation
+
+Ce Shen. [Exact Scale Selection for MXINT8 with lean-microscaling](https://hexagonmath.org/2612.12386v1). Hexagon, 2026.
+
+[PDF](https://hexagonmath.org/pdf/2612.12386v1) · [Download BibTeX](https://hexagonmath.org/api/bibtex/2612.12386v1)
+
+```bibtex
+@misc{hexagon:2612.12386v1,
+  title={{Exact Scale Selection for MXINT8 with lean-microscaling}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12386v1},
+  howpublished={Hexagon preprint hexagon:2612.12386v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12386v1}
+}
+```
